@@ -89,6 +89,7 @@ import { MultiplayerModal } from './components/MultiplayerModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { PieceGlyph, TitleEmblem } from './components/TitleEmblem';
+import { UpdatePrompt } from './components/UpdatePrompt';
 
 const SETTINGS_KEY = 'citadel_chess_settings_v1';
 const CUSTOM_KEY = 'citadel_chess_custom_v1';
@@ -1268,6 +1269,7 @@ export default function App() {
         className="absolute inset-0 w-full h-full"
       />
       <OfflineIndicator />
+      <UpdatePrompt />
 
       {/* Loading screen with real GLB progress + retryable error state */}
       {(!modelsLoaded || loadError) && (
@@ -1381,146 +1383,154 @@ export default function App() {
       {/* ACTIVE GAMEPLAY PERIMETER HUD */}
       {screen === 'playing' && (
         <div className="fixed inset-0 z-10 pointer-events-none flex flex-col justify-between safe-hud">
-          {/* Top Perimeter Row: Opponent plaque + Utility buttons */}
-          <div className="flex items-start justify-between gap-2">
-            <div className="panel-stone rounded-lg px-2.5 sm:px-3 py-1.5 sm:py-2 flex items-center gap-2 sm:gap-3 pointer-events-auto max-w-[66vw]">
-              <div className="w-2.5 h-7 rounded-sm shrink-0" style={{ background: topAccentCss }} />
-              <div className="min-w-0">
-                <div className="flex items-center gap-2">
-                  <span className="font-display text-xs sm:text-sm font-bold text-stone-100 truncate">
-                    {topName}
-                  </span>
-                  {turn === topColor && !outcome && (
-                    <span className="text-[10px] uppercase tracking-wider px-1.5 py-0.5 rounded bg-amber-500/25 text-amber-200 border border-amber-400/40 font-semibold">
-                      Turn
+          {/* Top Perimeter Zone: Opponent plaque + utility buttons + compact status strip */}
+          <div className="flex flex-col gap-1.5 w-full">
+            <div className="flex items-start justify-between gap-2">
+              <div className="panel-stone rounded-lg px-2.5 sm:px-3 py-1.5 sm:py-2 flex items-center gap-2 sm:gap-3 pointer-events-auto max-w-[66vw]">
+                <div className="w-2.5 h-7 rounded-sm shrink-0" style={{ background: topAccentCss }} />
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="font-display text-xs sm:text-sm font-bold text-stone-100 truncate">
+                      {topName}
                     </span>
-                  )}
-                  {gameVariant === 'three_check' && (
-                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-red-950/80 border border-red-400/40 text-red-200 font-semibold tabular-nums">
-                      {topChecks}/3
-                    </span>
-                  )}
+                    {turn === topColor && !outcome && (
+                      <span className="text-[10px] uppercase tracking-wider px-1.5 py-0.5 rounded bg-amber-500/25 text-amber-200 border border-amber-400/40 font-semibold">
+                        Turn
+                      </span>
+                    )}
+                    {gameVariant === 'three_check' && (
+                      <span className="text-[10px] px-1.5 py-0.5 rounded bg-red-950/80 border border-red-400/40 text-red-200 font-semibold tabular-nums">
+                        {topChecks}/3
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-0.5 min-h-[16px] flex-wrap">
+                    {isDama ? (
+                      <span className="text-[10px] text-amber-200/90 tabular-nums">
+                        Captured: {topColor === 'w' ? damaState.capturedByWhite : damaState.capturedByBlack}
+                      </span>
+                    ) : (
+                      <>
+                        {topCaptured.slice(0, 10).map((p, i) => (
+                          <PieceGlyph
+                            key={`${p}_${i}`}
+                            type={p}
+                            color={topColor === 'w' ? 'b' : 'w'}
+                            className="text-xs leading-none"
+                          />
+                        ))}
+                        {topColor === 'b' && materialAdv < 0 && (
+                          <span className="text-[10px] text-amber-300 font-semibold ml-1 tabular-nums">
+                            +{Math.abs(materialAdv)}
+                          </span>
+                        )}
+                        {topColor === 'w' && materialAdv > 0 && (
+                          <span className="text-[10px] text-amber-300 font-semibold ml-1 tabular-nums">
+                            +{materialAdv}
+                          </span>
+                        )}
+                      </>
+                    )}
+                  </div>
                 </div>
-                <div className="flex items-center gap-0.5 min-h-[16px] flex-wrap">
-                  {isDama ? (
-                    <span className="text-[10px] text-amber-200/90 tabular-nums">
-                      Captured: {topColor === 'w' ? damaState.capturedByWhite : damaState.capturedByBlack}
-                    </span>
-                  ) : (
-                    <>
-                      {topCaptured.slice(0, 10).map((p, i) => (
-                        <PieceGlyph
-                          key={`${p}_${i}`}
-                          type={p}
-                          color={topColor === 'w' ? 'b' : 'w'}
-                          className="text-xs leading-none"
-                        />
-                      ))}
-                      {topColor === 'b' && materialAdv < 0 && (
-                        <span className="text-[10px] text-amber-300 font-semibold ml-1 tabular-nums">
-                          +{Math.abs(materialAdv)}
-                        </span>
-                      )}
-                      {topColor === 'w' && materialAdv > 0 && (
-                        <span className="text-[10px] text-amber-300 font-semibold ml-1 tabular-nums">
-                          +{materialAdv}
-                        </span>
-                      )}
-                    </>
-                  )}
-                </div>
+                {mode === 'online' && onlineRoom && (
+                  <div className="font-mono text-sm sm:text-base font-bold text-amber-100 tabular-nums pl-2 border-l border-amber-500/20">
+                    {formatClock(topClock, onlineRoom.timeControlSeconds === 0)}
+                  </div>
+                )}
               </div>
-              {mode === 'online' && onlineRoom && (
-                <div className="font-mono text-sm sm:text-base font-bold text-amber-100 tabular-nums pl-2 border-l border-amber-500/20">
-                  {formatClock(topClock, onlineRoom.timeControlSeconds === 0)}
-                </div>
-              )}
+
+              {/* Right Utility Buttons */}
+              <div className="flex items-center gap-1.5 pointer-events-auto">
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    setShowCustomize(true);
+                  }}
+                  aria-label="Customize arena"
+                  className="panel-stone-subtle w-9 h-9 rounded-lg flex items-center justify-center text-amber-200 hover:text-amber-100 cursor-pointer"
+                >
+                  <Palette className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    setSettings((s) => ({ ...s, muted: !s.muted }));
+                  }}
+                  aria-label={settings.muted ? 'Unmute audio' : 'Mute audio'}
+                  className="panel-stone-subtle w-9 h-9 rounded-lg flex items-center justify-center text-stone-200 hover:text-amber-200 cursor-pointer"
+                >
+                  {settings.muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+                </button>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    setShowSettings(true);
+                  }}
+                  aria-label="Open settings"
+                  className="panel-stone-subtle w-9 h-9 rounded-lg flex items-center justify-center text-stone-200 hover:text-amber-200 cursor-pointer"
+                >
+                  <Settings className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    handleReturnToTitle();
+                  }}
+                  aria-label="Return to title screen"
+                  className="panel-stone-subtle w-9 h-9 rounded-lg flex items-center justify-center text-stone-200 hover:text-amber-200 cursor-pointer"
+                >
+                  <Home className="w-4 h-4" />
+                </button>
+              </div>
             </div>
 
-            {/* Right Utility Buttons */}
-            <div className="flex items-center gap-1.5 pointer-events-auto">
-              <button
-                type="button"
-                tabIndex={-1}
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  setShowCustomize(true);
-                }}
-                aria-label="Customize arena"
-                className="panel-stone-subtle w-9 h-9 rounded-lg flex items-center justify-center text-amber-200 hover:text-amber-100 cursor-pointer"
-              >
-                <Palette className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                tabIndex={-1}
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  setSettings((s) => ({ ...s, muted: !s.muted }));
-                }}
-                aria-label={settings.muted ? 'Unmute audio' : 'Mute audio'}
-                className="panel-stone-subtle w-9 h-9 rounded-lg flex items-center justify-center text-stone-200 hover:text-amber-200 cursor-pointer"
-              >
-                {settings.muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
-              </button>
-              <button
-                type="button"
-                tabIndex={-1}
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  setShowSettings(true);
-                }}
-                aria-label="Open settings"
-                className="panel-stone-subtle w-9 h-9 rounded-lg flex items-center justify-center text-stone-200 hover:text-amber-200 cursor-pointer"
-              >
-                <Settings className="w-4 h-4" />
-              </button>
-              <button
-                type="button"
-                tabIndex={-1}
-                onClick={(e) => {
-                  e.currentTarget.blur();
-                  handleReturnToTitle();
-                }}
-                aria-label="Return to title screen"
-                className="panel-stone-subtle w-9 h-9 rounded-lg flex items-center justify-center text-stone-200 hover:text-amber-200 cursor-pointer"
-              >
-                <Home className="w-4 h-4" />
-              </button>
-            </div>
+            {/* Compact top-edge status badges & notices (keeps middle of board completely clear!) */}
+            {(inCheck || damaMustCapture || aiThinking || notice || emoteToast) && (
+              <div className="flex flex-wrap items-center justify-center gap-1.5 pointer-events-none">
+                {inCheck && !outcome && (
+                  <div className="px-2.5 py-0.5 rounded-md bg-red-950/90 border border-red-400/60 font-display text-[11px] font-bold tracking-[0.16em] uppercase text-red-100">
+                    Check
+                  </div>
+                )}
+                {damaMustCapture && (
+                  <div className="px-2.5 py-0.5 rounded-md bg-amber-950/90 border border-amber-400/60 font-display text-[10px] font-bold tracking-wider uppercase text-amber-100">
+                    {damaState.chainSquare ? 'Chain Jump!' : 'Mandatory Capture!'}
+                  </div>
+                )}
+                {aiThinking && (
+                  <div className="panel-stone-subtle px-2.5 py-0.5 rounded-md text-[11px] text-amber-200 font-medium">
+                    AI thinking...
+                  </div>
+                )}
+                {notice && (
+                  <div className="panel-stone px-2.5 py-0.5 rounded-md text-[11px] text-amber-100 font-medium">
+                    {notice}
+                  </div>
+                )}
+                {emoteToast && (
+                  <div className="panel-stone px-2.5 py-0.5 rounded-md text-xs font-semibold text-amber-100 flex items-center gap-1.5">
+                    <span className="text-amber-300">{emoteToast.glyph}</span>
+                    <span className="text-[11px] text-stone-400">{emoteToast.from}:</span>
+                    <span>{emoteToast.text}</span>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
 
-          {/* Centered Status Callouts */}
-          <div className="flex flex-col items-center gap-2 pointer-events-none">
-            {inCheck && !outcome && (
-              <div className="px-3.5 py-1 rounded-md bg-red-950/90 border border-red-400/60 font-display text-xs font-bold tracking-[0.2em] uppercase text-red-100">
-                Check
-              </div>
-            )}
-            {damaMustCapture && (
-              <div className="px-3.5 py-1 rounded-md bg-amber-950/90 border border-amber-400/60 font-display text-[11px] font-bold tracking-wider uppercase text-amber-100">
-                {damaState.chainSquare ? 'Chain Jump — Continue Capturing!' : 'Mandatory Capture!'}
-              </div>
-            )}
-            {aiThinking && (
-              <div className="panel-stone-subtle px-3 py-1 rounded-md text-xs text-amber-200 font-medium">
-                AI is thinking...
-              </div>
-            )}
-            {notice && (
-              <div className="panel-stone px-3.5 py-1.5 rounded-md text-xs text-amber-100 font-medium">
-                {notice}
-              </div>
-            )}
-            {emoteToast && (
-              <div className="panel-stone px-3.5 py-1.5 rounded-lg text-sm font-semibold text-amber-100 flex items-center gap-2">
-                <span className="text-amber-300">{emoteToast.glyph}</span>
-                <span className="text-xs text-stone-400">{emoteToast.from}:</span>
-                <span>{emoteToast.text}</span>
-              </div>
-            )}
+          {/* Bottom Perimeter Dock (draw offer & Skip Battle sit right here, never blocking center view!) */}
+          <div className="flex flex-col items-center gap-1.5 w-full">
             {onlineRoom?.drawOfferFrom && onlineRoom.drawOfferFrom !== myOnlineColor && !outcome && (
-              <div className="panel-stone rounded-lg px-4 py-2 flex items-center gap-3 pointer-events-auto">
+              <div className="panel-stone rounded-lg px-3.5 py-1.5 flex items-center gap-2.5 pointer-events-auto">
                 <span className="text-xs text-amber-100 font-semibold">Opponent offers a draw</span>
                 <button
                   type="button"
@@ -1542,16 +1552,12 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => controllerRef.current?.skipCurrentAnimation()}
-                className="btn-primary-gold rounded-lg px-4 py-2 text-xs font-bold uppercase tracking-wider inline-flex items-center gap-1.5 pointer-events-auto cursor-pointer"
+                className="btn-primary-gold rounded-lg px-4 py-1.5 text-xs font-bold uppercase tracking-wider inline-flex items-center gap-1.5 pointer-events-auto cursor-pointer"
               >
                 <FastForward className="w-3.5 h-3.5" />
                 Skip Battle
               </button>
             )}
-          </div>
-
-          {/* Bottom Perimeter Dock */}
-          <div className="flex flex-col items-center gap-1.5 w-full">
             {showHistory && (
               <div className="panel-stone short-history rounded-xl p-3 w-full max-w-md max-h-44 overflow-y-auto history-scroll pointer-events-auto">
                 <div className="flex items-center justify-between mb-2">
