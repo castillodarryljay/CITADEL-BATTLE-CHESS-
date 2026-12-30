@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Crown, Palette, RotateCcw, Shield, Sparkles, X } from 'lucide-react';
+import { Crown, Eye, Palette, RotateCcw, Shield, Sparkles, X } from 'lucide-react';
 import {
   ARENA_THEMES,
   ARMY_PRESETS,
@@ -12,6 +12,7 @@ import type { CustomizationSettings, DamaPieceStyle, KnightMountStyle } from '..
 interface CustomizeModalProps {
   value: CustomizationSettings;
   onChange: (next: CustomizationSettings) => void;
+  onOpenInspector?: () => void;
   onClose: () => void;
 }
 
@@ -26,7 +27,7 @@ const DAMA_STYLE_OPTIONS: Array<{ id: DamaPieceStyle; label: string }> = [
   { id: 'discs', label: 'Classic Discs' },
 ];
 
-export function CustomizeModal({ value, onChange, onClose }: CustomizeModalProps) {
+export function CustomizeModal({ value, onChange, onOpenInspector, onClose }: CustomizeModalProps) {
   const [tab, setTab] = useState<'board' | 'arena' | 'armies'>('board');
 
   return (
@@ -139,6 +140,20 @@ export function CustomizeModal({ value, onChange, onClose }: CustomizeModalProps
 
           {tab === 'armies' && (
             <div className="space-y-4">
+              {onOpenInspector && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onOpenInspector();
+                  }}
+                  className="btn-primary-gold w-full rounded-lg py-2.5 px-3 text-xs font-bold inline-flex items-center justify-center gap-2 cursor-pointer shadow-md"
+                >
+                  <Eye className="w-4 h-4" />
+                  Open 360° Character &amp; Animation Inspector
+                </button>
+              )}
+
               <div className="space-y-2">
                 <div className="text-[11px] uppercase tracking-wider text-stone-400">
                   Character Lineup

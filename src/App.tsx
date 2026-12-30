@@ -84,6 +84,7 @@ import { soundEngine } from './scene/audio';
 import { ChessSceneController } from './scene/ChessSceneController';
 import type { LoadProgressInfo } from './scene/modelLoader';
 import { CustomizeModal } from './components/CustomizeModal';
+import { CharacterInspectorModal } from './components/CharacterInspectorModal';
 import { GameOverModal, PromotionModal, SettingsModal } from './components/GameModals';
 import { LoadingOverlay } from './components/LoadingOverlay';
 import { MultiplayerModal } from './components/MultiplayerModal';
@@ -194,6 +195,7 @@ export default function App() {
   const [showHistory, setShowHistory] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showCustomize, setShowCustomize] = useState(false);
+  const [showInspector, setShowInspector] = useState(false);
   const [showEmotes, setShowEmotes] = useState(false);
   const [showMultiplayer, setShowMultiplayer] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -1130,6 +1132,7 @@ export default function App() {
       }
       if (e.key === 'Escape') {
         if (showCustomize) setShowCustomize(false);
+        else if (showInspector) setShowInspector(false);
         else if (showSettings) setShowSettings(false);
         else if (showMultiplayer) setShowMultiplayer(false);
         else if (showHistory) setShowHistory(false);
@@ -1812,7 +1815,15 @@ export default function App() {
         <CustomizeModal
           value={customization}
           onChange={setCustomization}
+          onOpenInspector={() => setShowInspector(true)}
           onClose={() => setShowCustomize(false)}
+        />
+      )}
+
+      {showInspector && (
+        <CharacterInspectorModal
+          customization={customization}
+          onClose={() => setShowInspector(false)}
         />
       )}
 

@@ -66,7 +66,20 @@ export class ModelLibrary {
   private contactShadowMat: THREE.MeshBasicMaterial | null = null;
   private instanceCounter = 1;
 
+  private getOrCreateContactShadowMat(): THREE.MeshBasicMaterial {
+    if (!this.contactShadowMat) {
+      this.contactShadowMat = new THREE.MeshBasicMaterial({
+        color: 0x000000,
+        transparent: true,
+        opacity: 0.35,
+        depthWrite: false,
+      });
+    }
+    return this.contactShadowMat;
+  }
+
   setContactShadowTexture(tex: THREE.Texture) {
+    this.contactShadowMat?.dispose();
     this.contactShadowMat = new THREE.MeshBasicMaterial({
       map: tex,
       transparent: true,
@@ -189,11 +202,14 @@ export class ModelLibrary {
       piece.isDamaKing = isKing;
       piece.root.name = `DamaChar_${color}_${isKing ? 'K' : 'P'}_${piece.id}`;
       // Slightly bolder presence for unpromoted Dama fighters; extra presence + crown for Flying Kings
-      if (!isKing) {
-        piece.modelRoot.scale.multiplyScalar(1.08);
-      } else {
-        piece.modelRoot.scale.multiplyScalar(1.04);
+      const scaleMul = isKing ? 1.04 : 1.08;
+      piece.modelRoot.scale.multiplyScalar(scaleMul);
+      if (piece.crownMesh) {
+        const scaledY = piece.crownMesh.position.y * scaleMul;
+        piece.crownMesh.position.y = scaledY;
+        piece.crownMesh.userData.baseY = scaledY;
       }
+      piece.iconSprite.position.y *= scaleMul;
       return piece;
     }
 
@@ -203,8 +219,7 @@ export class ModelLibrary {
 
     const contactShadow = new THREE.Mesh(
       this.contactShadowGeo,
-      this.contactShadowMat ??
-        new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.35, depthWrite: false }),
+      this.getOrCreateContactShadowMat(),
     );
     contactShadow.rotation.x = -Math.PI / 2;
     contactShadow.position.y = 0.014;
@@ -271,8 +286,7 @@ export class ModelLibrary {
     // Soft grounded contact shadow disc (slightly larger for mounted Knights)
     const contactShadow = new THREE.Mesh(
       this.contactShadowGeo,
-      this.contactShadowMat ??
-        new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.35, depthWrite: false }),
+      this.getOrCreateContactShadowMat(),
     );
     contactShadow.rotation.x = -Math.PI / 2;
     contactShadow.position.y = 0.014;
@@ -454,11 +468,19 @@ export class ModelLibrary {
     role: AnimationRole,
     fadeDuration = 0.16,
     speed = 1,
+    loopRepeat = false,
   ): THREE.AnimationAction | null {
     if (!piece.mixer) return null;
     const next = piece.actions[role] ?? piece.actions.idle ?? null;
     if (!next) return null;
-    if (piece.currentAction === next && (role === 'idle' || role === 'walk')) {
+    if (loopRepeat) {
+      next.loop = THREE.LoopRepeat;
+      next.clampWhenFinished = false;
+    } else if (role !== 'idle' && role !== 'walk') {
+      next.loop = THREE.LoopOnce;
+      next.clampWhenFinished = role === 'death';
+    }
+    if (piece.currentAction === next && (role === 'idle' || role === 'walk' || loopRepeat)) {
       next.timeScale = speed;
       return next;
     }
@@ -471,9 +493,46 @@ export class ModelLibrary {
     return next;
   }
 
+  getAvailableClips(url: string): string[] {
+    return this.cache.get(url)?.availableClipNames ?? [];
+  }
+
+  getRoleClipName(url: string, role: AnimationRole): string | null {
+    const entry = this.cache.get(url);
+    if (!entry) return null;
+    return this.findClipForRole(entry, role)?.name ?? null;
+  }
+
+  playRawClip(
+    piece: PieceInstance,
+    url: string,
+    clipName: string,
+    fadeDuration = 0.16,
+    speed = 1,
+    loopRepeat = true,
+  ): THREE.AnimationAction | null {
+    if (!piece.mixer) return null;
+    const entry = this.cache.get(url);
+    const clip = entry?.clipByName.get(clipName);
+    if (!clip) return null;
+    const next = piece.mixer.clipAction(clip);
+    next.loop = loopRepeat ? THREE.LoopRepeat : THREE.LoopOnce;
+    next.clampWhenFinished = !loopRepeat;
+    if (piece.currentAction && piece.currentAction !== next) {
+      piece.currentAction.fadeOut(fadeDuration);
+    }
+    next.reset().fadeIn(fadeDuration).play();
+    next.timeScale = speed;
+    piece.currentAction = next;
+    return next;
+  }
+
   dispose() {
-    this.contactShadowGeo.dispose();
+    // Keep preloaded GLB cache intact so reopening scenes or 360° viewer stays instant & offline-ready
     this.contactShadowMat?.dispose();
-    this.cache.clear();
+    this.contactShadowMat = null;
   }
 }
+
+export const sharedModelLibrary = new ModelLibrary();
+
