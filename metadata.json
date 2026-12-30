@@ -1,0 +1,6 @@
+{
+  "name": "Citadel Battle Chess",
+  "description": "Cinematic 3D battle chess in a sunset castle courtyard with KayKit armies, AI minimax, dramatic combat animations, and live online PvP multiplayer.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

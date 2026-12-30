@@ -1,0 +1,93 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <radialGradient id="bgGlow" cx="50%" cy="38%" r="68%">
+      <stop offset="0%" stop-color="#4a2b1c" />
+      <stop offset="55%" stop-color="#2a1f1a" />
+      <stop offset="100%" stop-color="#171210" />
+    </radialGradient>
+    <linearGradient id="goldGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#f7d682" />
+      <stop offset="55%" stop-color="#dfa23c" />
+      <stop offset="100%" stop-color="#9e6619" />
+    </linearGradient>
+    <linearGradient id="bladeLight" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#f1f5f9" />
+      <stop offset="100%" stop-color="#94a3b8" />
+    </linearGradient>
+    <linearGradient id="bladeDark" x1="100%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#cbd5e1" />
+      <stop offset="100%" stop-color="#64748b" />
+    </linearGradient>
+    <linearGradient id="rimGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#e5b14c" stop-opacity="0.7" />
+      <stop offset="100%" stop-color="#7c5218" stop-opacity="0.5" />
+    </linearGradient>
+  </defs>
+
+  <!-- Full-bleed dark stone background -->
+  <rect width="512" height="512" fill="url(#bgGlow)" />
+
+  <!-- Subtle checkerboard stone base accent -->
+  <g opacity="0.12">
+    <rect x="0" y="384" width="128" height="128" fill="#d6c6b2" />
+    <rect x="256" y="384" width="128" height="128" fill="#d6c6b2" />
+    <rect x="128" y="320" width="128" height="64" fill="#d6c6b2" />
+    <rect x="384" y="320" width="128" height="64" fill="#d6c6b2" />
+  </g>
+
+  <!-- Outer heraldic border frame -->
+  <rect x="26" y="26" width="460" height="460" rx="56" fill="none" stroke="url(#rimGrad)" stroke-width="6" />
+
+  <!-- Shield silhouette backdrop -->
+  <path
+    d="M256 76 L396 124 L382 288 C372 362 318 414 256 440 C194 414 140 362 130 288 L116 124 Z"
+    fill="#231a16"
+    stroke="#d8a856"
+    stroke-width="8"
+    stroke-linejoin="round"
+  />
+  <path
+    d="M256 96 L376 138 L364 282 C355 344 309 390 256 414 C203 390 157 344 148 282 L136 138 Z"
+    fill="none"
+    stroke="#8a6224"
+    stroke-width="2.5"
+    opacity="0.7"
+  />
+
+  <!-- Crossed swords -->
+  <g transform="translate(256, 266)">
+    <!-- Sword 1 (bottom-left to top-right) -->
+    <g transform="rotate(42)">
+      <path d="M-10 92 L-10 -106 L0 -128 L10 -106 L10 92 Z" fill="url(#bladeLight)" stroke="#171210" stroke-width="4" stroke-linejoin="round" />
+      <rect x="-34" y="76" width="68" height="14" rx="5" fill="url(#goldGrad)" stroke="#171210" stroke-width="3.5" />
+      <rect x="-7" y="90" width="14" height="36" rx="4" fill="#4a2e1b" stroke="#171210" stroke-width="3.5" />
+      <circle cx="0" cy="130" r="10" fill="url(#goldGrad)" stroke="#171210" stroke-width="3.5" />
+    </g>
+    <!-- Sword 2 (bottom-right to top-left) -->
+    <g transform="rotate(-42)">
+      <path d="M-10 92 L-10 -106 L0 -128 L10 -106 L10 92 Z" fill="url(#bladeDark)" stroke="#171210" stroke-width="4" stroke-linejoin="round" />
+      <rect x="-34" y="76" width="68" height="14" rx="5" fill="url(#goldGrad)" stroke="#171210" stroke-width="3.5" />
+      <rect x="-7" y="90" width="14" height="36" rx="4" fill="#4a2e1b" stroke="#171210" stroke-width="3.5" />
+      <circle cx="0" cy="130" r="10" fill="url(#goldGrad)" stroke="#171210" stroke-width="3.5" />
+    </g>
+  </g>
+
+  <!-- Central Ornate Gold Crown -->
+  <g transform="translate(256, 250)">
+    <path
+      d="M-84 36 L-96 -42 L-38 -8 L0 -76 L38 -8 L96 -42 L84 36 Z"
+      fill="url(#goldGrad)"
+      stroke="#1a120b"
+      stroke-width="7"
+      stroke-linejoin="round"
+    />
+    <rect x="-88" y="32" width="176" height="28" rx="8" fill="#b47b21" stroke="#1a120b" stroke-width="6" />
+    <!-- Crown jewels -->
+    <circle cx="0" cy="-76" r="12" fill="#fef3c7" stroke="#1a120b" stroke-width="4" />
+    <circle cx="-96" cy="-42" r="10" fill="#ef4444" stroke="#1a120b" stroke-width="3.5" />
+    <circle cx="96" cy="-42" r="10" fill="#3b82f6" stroke="#1a120b" stroke-width="3.5" />
+    <circle cx="-40" cy="46" r="6" fill="#3b82f6" stroke="#1a120b" stroke-width="2" />
+    <circle cx="0" cy="46" r="7" fill="#fef3c7" stroke="#1a120b" stroke-width="2" />
+    <circle cx="40" cy="46" r="6" fill="#ef4444" stroke="#1a120b" stroke-width="2" />
+  </g>
+</svg>

@@ -1,0 +1,266 @@
+import { Crown, RotateCcw, Swords, X } from 'lucide-react';
+import type {
+  GameMode,
+  GameOutcome,
+  GameSettings,
+  GraphicsQuality,
+  PieceColor,
+  PieceType,
+} from '../game/types';
+import { PieceGlyph } from './TitleEmblem';
+import { PWAInstallButton } from './PWAInstallButton';
+
+export function PromotionModal({
+  color,
+  onSelect,
+}: {
+  color: PieceColor;
+  onSelect: (piece: PieceType) => void;
+}) {
+  const options: Array<{ type: PieceType; label: string }> = [
+    { type: 'q', label: 'Queen' },
+    { type: 'r', label: 'Rook' },
+    { type: 'b', label: 'Bishop' },
+    { type: 'n', label: 'Knight' },
+  ];
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4"
+      style={{ background: 'rgba(12, 9, 8, 0.78)' }}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Promote Pawn"
+    >
+      <div className="panel-stone rounded-xl p-5 w-full max-w-sm max-h-[90dvh] overflow-y-auto history-scroll text-center">
+        <h2 className="font-display text-lg font-bold text-amber-100 mb-4">
+          Promote Pawn
+        </h2>
+        <div className="grid grid-cols-4 gap-2.5">
+          {options.map((opt) => (
+            <button
+              key={opt.type}
+              type="button"
+              onClick={() => onSelect(opt.type)}
+              className="btn-secondary-iron rounded-lg py-3 flex flex-col items-center gap-1 cursor-pointer"
+            >
+              <PieceGlyph type={opt.type} color={color} className="text-3xl leading-none" />
+              <span className="text-[11px] font-medium text-stone-200">{opt.label}</span>
+            </button>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function SettingsModal({
+  settings,
+  onChange,
+  onClose,
+}: {
+  settings: GameSettings;
+  onChange: (next: GameSettings) => void;
+  onClose: () => void;
+}) {
+  const qualities: GraphicsQuality[] = ['low', 'medium', 'high'];
+
+  const toggle = (key: keyof Pick<GameSettings, 'battlesEnabled' | 'muted' | 'autoFlipCamera' | 'showFloatingIcons'>) => {
+    onChange({ ...settings, [key]: !settings[key] });
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-40 flex items-center justify-center p-4"
+      style={{ background: 'rgba(12, 9, 8, 0.72)' }}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Game Settings"
+    >
+      <div className="panel-stone rounded-xl p-5 w-full max-w-sm max-h-[90dvh] overflow-y-auto history-scroll space-y-4">
+        <div className="flex items-center justify-between border-b border-amber-500/20 pb-2.5">
+          <h2 className="font-display text-lg font-bold text-amber-100">Settings</h2>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close settings"
+            className="p-1 rounded-lg text-stone-400 hover:text-amber-100 cursor-pointer"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <div className="space-y-2.5">
+          {[
+            { key: 'battlesEnabled' as const, label: 'Capture Battle Cutscenes' },
+            { key: 'autoFlipCamera' as const, label: 'Flip Camera to Turn (2P)' },
+            { key: 'showFloatingIcons' as const, label: 'Floating Piece Icons' },
+            { key: 'muted' as const, label: 'Mute Sound Effects' },
+          ].map((item) => (
+            <label
+              key={item.key}
+              className="flex items-center justify-between text-sm text-stone-200 py-1.5 cursor-pointer"
+            >
+              <span>{item.label}</span>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={settings[item.key]}
+                aria-label={item.label}
+                onClick={() => toggle(item.key)}
+                className={`w-11 h-6 rounded-full transition-colors p-0.5 cursor-pointer ${
+                  settings[item.key] ? 'bg-amber-500' : 'bg-stone-700'
+                }`}
+              >
+                <span
+                  className={`block w-5 h-5 rounded-full bg-stone-950 transition-transform ${
+                    settings[item.key] ? 'translate-x-5' : 'translate-x-0'
+                  }`}
+                />
+              </button>
+            </label>
+          ))}
+        </div>
+
+        <div className="pt-1 border-t border-amber-500/20">
+          <span className="block text-[11px] uppercase tracking-wider text-stone-400 mb-2">
+            Graphics Quality
+          </span>
+          <div className="grid grid-cols-3 gap-2">
+            {qualities.map((q) => (
+              <button
+                key={q}
+                type="button"
+                onClick={() => onChange({ ...settings, graphicsQuality: q })}
+                className={`py-2 rounded-lg text-xs font-semibold capitalize border cursor-pointer ${
+                  settings.graphicsQuality === q
+                    ? 'bg-amber-600 border-amber-300 text-stone-950'
+                    : 'bg-stone-900 border-stone-700 text-stone-300 hover:border-amber-500/50'
+                }`}
+              >
+                {q}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="pt-2.5 border-t border-amber-500/20 space-y-2">
+          <PWAInstallButton variant="settings" />
+          <p className="text-[11px] text-stone-400 leading-snug text-center">
+            Once loaded online once, 3D armies cache locally so 2P Local &amp; vs AI work offline.
+          </p>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function GameOverModal({
+  outcome,
+  mode,
+  playerColor,
+  moveCount,
+  rematchVotes,
+  onRestart,
+  onRematch,
+  onTitle,
+}: {
+  outcome: GameOutcome;
+  mode: GameMode;
+  playerColor: PieceColor;
+  moveCount: number;
+  rematchVotes: PieceColor[];
+  onRestart: () => void;
+  onRematch: () => void;
+  onTitle: () => void;
+}) {
+  const reasonLabel: Record<GameOutcome['reason'], string> = {
+    checkmate: 'Checkmate',
+    stalemate: 'Stalemate',
+    insufficient: 'Insufficient Material',
+    threefold: 'Threefold Repetition',
+    'fifty-move': '50-Move Rule',
+    timeout: 'Time Expired',
+    resign: 'Resignation',
+    agreement: 'Draw by Agreement',
+    disconnect: 'Opponent Forfeited',
+  };
+
+  const title =
+    outcome.winner === 'draw'
+      ? 'Draw'
+      : mode === 'online'
+        ? outcome.winner === playerColor
+          ? 'Victory'
+          : 'Defeat'
+        : outcome.winner === 'w'
+          ? 'Adventurers Win'
+          : 'Skeletons Win';
+
+  const alreadyVoted = rematchVotes.includes(playerColor);
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4"
+      style={{ background: 'rgba(12, 9, 8, 0.78)' }}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Match Result"
+    >
+      <div className="panel-stone rounded-xl p-6 w-full max-w-sm max-h-[90dvh] overflow-y-auto history-scroll text-center space-y-5">
+        <div className="mx-auto w-14 h-14 rounded-full flex items-center justify-center bg-amber-950/90 border border-amber-400/50 text-amber-300">
+          {outcome.winner === 'draw' ? <Swords className="w-7 h-7" /> : <Crown className="w-7 h-7" />}
+        </div>
+        <div>
+          <h2 className="font-display text-2xl font-extrabold text-amber-100">{title}</h2>
+          <p className="text-sm text-amber-300/90 mt-1">{reasonLabel[outcome.reason]}</p>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3 text-center">
+          <div className="rounded-lg bg-stone-950/80 border border-amber-500/20 py-2.5">
+            <div className="text-[10px] uppercase tracking-wider text-stone-400">Moves</div>
+            <div className="font-display text-xl font-bold text-stone-100 tabular-nums">{moveCount}</div>
+          </div>
+          <div className="rounded-lg bg-stone-950/80 border border-amber-500/20 py-2.5">
+            <div className="text-[10px] uppercase tracking-wider text-stone-400">Mode</div>
+            <div className="font-display text-base font-bold text-stone-100 capitalize pt-0.5">{mode}</div>
+          </div>
+        </div>
+
+        <div className="flex flex-col gap-2">
+          {mode === 'online' ? (
+            <button
+              type="button"
+              onClick={onRematch}
+              disabled={alreadyVoted}
+              className="btn-primary-gold rounded-lg py-2.5 text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+            >
+              <RotateCcw className="w-4 h-4" />
+              {alreadyVoted
+                ? `Waiting for Opponent (${rematchVotes.length}/2)`
+                : rematchVotes.length > 0
+                  ? 'Accept Rematch'
+                  : 'Request Rematch'}
+            </button>
+          ) : (
+            <button
+              type="button"
+              data-start="true"
+              onClick={onRestart}
+              className="btn-primary-gold rounded-lg py-2.5 text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer"
+            >
+              <RotateCcw className="w-4 h-4" />
+              Play Again
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onTitle}
+            className="btn-secondary-iron rounded-lg py-2 text-sm font-semibold cursor-pointer"
+          >
+            Return to Title
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
