@@ -10,6 +10,7 @@ import {
   Handshake,
   History,
   Home,
+  LocateFixed,
   Palette,
   RotateCcw,
   Settings,
@@ -145,6 +146,7 @@ export default function App() {
   const chessRef = useRef<Chess>(new Chess());
   const damaRef = useRef<DamaState>(createInitialDamaState());
   const damaHistoryStackRef = useRef<DamaState[]>([]);
+  const checksStackRef = useRef<Array<{ w: number; b: number }>>([]);
   const aiWorkerRef = useRef<Worker | null>(null);
   const aiRequestIdRef = useRef(0);
   const noticeTimerRef = useRef<number>(0);
@@ -257,10 +259,12 @@ export default function App() {
     liveClocks,
   };
 
-  const chessTurn: PieceColor = useMemo(() => new Chess(fen).turn() as PieceColor, [fen]);
-  const chessInCheck: boolean = useMemo(() => new Chess(fen).isCheck(), [fen]);
-  const turn: PieceColor = isDama ? damaState.turn : chessTurn;
-  const inCheck: boolean = isDama ? false : chessInCheck;
+  const chessSummary = useMemo(() => {
+    const c = new Chess(fen);
+    return { turn: c.turn() as PieceColor, inCheck: c.isCheck() };
+  }, [fen]);
+  const turn: PieceColor = isDama ? damaState.turn : chessSummary.turn;
+  const inCheck: boolean = isDama ? false : chessSummary.inCheck;
   const damaMustCapture = isDama && !outcome && hasMandatoryDamaCapture(damaState);
   const captured = useMemo(() => getCapturedPieces(history), [history]);
   const materialAdv = useMemo(() => getMaterialAdvantage(captured), [captured]);
@@ -530,6 +534,7 @@ export default function App() {
                   () => {
                     if (parsedOutcome) {
                       setOutcome(parsedOutcome);
+                      ctrl.playGameOverCelebration(parsedOutcome.winner);
                       soundEngine.playVictory();
                     }
                   },
@@ -549,6 +554,7 @@ export default function App() {
                   () => {
                     if (parsedOutcome) {
                       setOutcome(parsedOutcome);
+                      ctrl.playGameOverCelebration(parsedOutcome.winner);
                       soundEngine.playVictory();
                     } else if (chessRef.current.isCheck()) {
                       soundEngine.playCheck();
@@ -747,6 +753,7 @@ export default function App() {
           () => {
             if (gameOutcome) {
               setOutcome(gameOutcome);
+              ctrl.playGameOverCelebration(gameOutcome.winner);
               soundEngine.playVictory();
             } else if (move.promotes) {
               soundEngine.playCheck();
@@ -783,6 +790,10 @@ export default function App() {
 
       const mover = move.color as PieceColor;
       const gaveCheck = chess.isCheck();
+      checksStackRef.current.push({
+        w: stateRef.current.whiteChecks,
+        b: stateRef.current.blackChecks,
+      });
       const nextWhiteChecks = stateRef.current.whiteChecks + (gaveCheck && mover === 'w' ? 1 : 0);
       const nextBlackChecks = stateRef.current.blackChecks + (gaveCheck && mover === 'b' ? 1 : 0);
       setWhiteChecks(nextWhiteChecks);
@@ -813,6 +824,7 @@ export default function App() {
           () => {
             if (gameOutcome) {
               setOutcome(gameOutcome);
+              ctrl.playGameOverCelebration(gameOutcome.winner);
               soundEngine.playVictory();
             } else if (gaveCheck) {
               soundEngine.playCheck();
@@ -1046,6 +1058,7 @@ export default function App() {
       setPendingPromo(null);
       setSelectedSquare(null);
       setHistory([]);
+      checksStackRef.current = [];
       setWhiteChecks(0);
       setBlackChecks(0);
       setScreen('playing');
@@ -1112,6 +1125,9 @@ export default function App() {
       if (e.key === 'm' || e.key === 'M') {
         setSettings((s) => ({ ...s, muted: !s.muted }));
       }
+      if ((e.key === 'r' || e.key === 'R') && screen === 'playing') {
+        controllerRef.current?.resetCamera();
+      }
       if (e.key === 'Escape') {
         if (showCustomize) setShowCustomize(false);
         else if (showSettings) setShowSettings(false);
@@ -1164,13 +1180,29 @@ export default function App() {
       if (history.length >= 2) {
         chess.undo();
         chess.undo();
+        checksStackRef.current.pop();
+        const restoredChecks = checksStackRef.current.pop();
+        if (restoredChecks) {
+          setWhiteChecks(restoredChecks.w);
+          setBlackChecks(restoredChecks.b);
+        }
         setHistory((h) => h.slice(0, -2));
       } else if (history.length === 1) {
         chess.undo();
+        const restoredChecks = checksStackRef.current.pop();
+        if (restoredChecks) {
+          setWhiteChecks(restoredChecks.w);
+          setBlackChecks(restoredChecks.b);
+        }
         setHistory([]);
       }
     } else {
       chess.undo();
+      const restoredChecks = checksStackRef.current.pop();
+      if (restoredChecks) {
+        setWhiteChecks(restoredChecks.w);
+        setBlackChecks(restoredChecks.b);
+      }
       setHistory((h) => h.slice(0, -1));
     }
     setFen(chess.fen());
@@ -1389,12 +1421,15 @@ export default function App() {
               <div className="panel-stone rounded-lg px-2.5 sm:px-3 py-1.5 sm:py-2 flex items-center gap-2 sm:gap-3 pointer-events-auto max-w-[66vw]">
                 <div className="w-2.5 h-7 rounded-sm shrink-0" style={{ background: topAccentCss }} />
                 <div className="min-w-0">
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-1.5 sm:gap-2">
                     <span className="font-display text-xs sm:text-sm font-bold text-stone-100 truncate">
                       {topName}
                     </span>
+                    <span className="hidden sm:inline text-[9px] uppercase tracking-wider px-1.5 py-0.5 rounded bg-stone-800/90 text-amber-200/85 border border-amber-500/25 font-semibold shrink-0">
+                      {VARIANT_META[gameVariant].shortName}
+                    </span>
                     {turn === topColor && !outcome && (
-                      <span className="text-[10px] uppercase tracking-wider px-1.5 py-0.5 rounded bg-amber-500/25 text-amber-200 border border-amber-400/40 font-semibold">
+                      <span className="turn-pulse text-[10px] uppercase tracking-wider px-1.5 py-0.5 rounded bg-amber-500/25 text-amber-200 border border-amber-400/50 font-semibold shrink-0">
                         Turn
                       </span>
                     )}
@@ -1442,6 +1477,19 @@ export default function App() {
 
               {/* Right Utility Buttons */}
               <div className="flex items-center gap-1.5 pointer-events-auto">
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    controllerRef.current?.resetCamera();
+                  }}
+                  aria-label="Reset camera view"
+                  title="Reset Camera (R)"
+                  className="panel-stone-subtle w-9 h-9 rounded-lg flex items-center justify-center text-stone-200 hover:text-amber-200 cursor-pointer"
+                >
+                  <LocateFixed className="w-4 h-4" />
+                </button>
                 <button
                   type="button"
                   tabIndex={-1}
@@ -1631,7 +1679,7 @@ export default function App() {
                         {bottomName}
                       </span>
                       {turn === bottomColor && !outcome && (
-                        <span className="text-[10px] uppercase tracking-wider px-1.5 py-0.5 rounded bg-amber-500/25 text-amber-200 border border-amber-400/40 font-semibold">
+                        <span className="turn-pulse text-[10px] uppercase tracking-wider px-1.5 py-0.5 rounded bg-amber-500/25 text-amber-200 border border-amber-400/50 font-semibold shrink-0">
                           Your Turn
                         </span>
                       )}
@@ -1805,6 +1853,7 @@ export default function App() {
           mode={mode}
           playerColor={playerColor}
           moveCount={history.length}
+          captureCount={history.filter((m) => Boolean(m.captured)).length}
           rematchVotes={rematchVotedColors}
           whiteLabel={isDama ? 'Player 1' : armyPreset.whiteLabel}
           blackLabel={isDama ? 'Player 2' : armyPreset.blackLabel}

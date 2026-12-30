@@ -138,6 +138,8 @@ export class ChessSceneController {
   private spellOrbLight: THREE.PointLight;
   private pointerDownPos = { x: 0, y: 0 };
   private pointerMoved = false;
+  private activePointers = new Set<number>();
+  private landingBounceMap = new Map<string, number>();
   private lastAspect = 16 / 9;
   private resizeObserver: ResizeObserver;
   private onOrientationChange = () => {
@@ -196,12 +198,25 @@ export class ChessSceneController {
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.target.set(0, 0.4, 0);
     this.controls.enableDamping = !this.isSoftwareGl;
-    this.controls.dampingFactor = 0.07;
+    this.controls.dampingFactor = 0.08;
     this.controls.minDistance = 4.2;
     this.controls.maxDistance = 21.5;
     this.controls.minPolarAngle = 0.22;
     this.controls.maxPolarAngle = Math.PI * 0.46;
-    this.controls.enablePan = false;
+    this.controls.enablePan = true;
+    this.controls.screenSpacePanning = false;
+    this.controls.panSpeed = 0.9;
+    this.controls.rotateSpeed = 0.72;
+    this.controls.zoomSpeed = 0.85;
+    this.controls.touches = {
+      ONE: THREE.TOUCH.ROTATE,
+      TWO: THREE.TOUCH.DOLLY_PAN,
+    };
+    this.controls.mouseButtons = {
+      LEFT: THREE.MOUSE.ROTATE,
+      MIDDLE: THREE.MOUSE.DOLLY,
+      RIGHT: THREE.MOUSE.PAN,
+    };
     this.controls.addEventListener('start', () => {
       if (!this.activeSeq && !this.titleMode) {
         this.cameraGoal.active = false;
@@ -455,6 +470,23 @@ export class ChessSceneController {
     }
   }
 
+  resetCamera() {
+    this.focusCameraForColor(this.currentFacingColor, false);
+  }
+
+  playGameOverCelebration(winner: PieceColor | 'draw') {
+    if (winner === 'draw') return;
+    const loser: PieceColor = winner === 'w' ? 'b' : 'w';
+    for (const p of this.allPieces) {
+      if (!p.mixer) continue;
+      if (p.color === winner) {
+        this.modelLib.playRole(p, 'cheer', 0.16, 1.05);
+      } else if (p.color === loser && p.type === 'k') {
+        this.modelLib.playRole(p, 'death', 0.18, 0.9);
+      }
+    }
+  }
+
   syncBoardInstant(boardPieces: PieceOnSquare[]) {
     if (!this.modelsReady) {
       this.pendingBoardSync = boardPieces;
@@ -613,6 +645,9 @@ export class ChessSceneController {
       this.activeSeq = null;
       this.rebuildBoardPieces(boardAfter);
       this.refreshHighlightMeshes();
+      if (!wasBattle) {
+        this.landingBounceMap.set(move.to, 0);
+      }
 
       if (flipToNextColor && this.settings.autoFlipCamera && flipToNextColor !== this.currentFacingColor) {
         // Explicit 2P Local turn flip ONLY
@@ -995,16 +1030,27 @@ export class ChessSceneController {
     el.addEventListener('pointerdown', this.onPointerDown);
     el.addEventListener('pointermove', this.onPointerMove);
     el.addEventListener('pointerup', this.onPointerUp);
+    el.addEventListener('pointercancel', this.onPointerCancel);
   }
 
   private onPointerDown = (e: PointerEvent) => {
     soundEngine.unlock();
+    this.activePointers.add(e.pointerId);
+    if (this.activePointers.size > 1) {
+      // Multi-touch gesture (pinch zoom / two-finger pan): never treat release as a tile tap
+      this.pointerMoved = true;
+      return;
+    }
     this.pointerDownPos.x = e.clientX;
     this.pointerDownPos.y = e.clientY;
     this.pointerMoved = false;
   };
 
   private onPointerMove = (e: PointerEvent) => {
+    if (this.activePointers.size > 1) {
+      this.pointerMoved = true;
+      return;
+    }
     const dx = e.clientX - this.pointerDownPos.x;
     const dy = e.clientY - this.pointerDownPos.y;
     if (dx * dx + dy * dy > 36) {
@@ -1012,7 +1058,18 @@ export class ChessSceneController {
     }
   };
 
+  private onPointerCancel = (e: PointerEvent) => {
+    this.activePointers.delete(e.pointerId);
+    this.pointerMoved = true;
+  };
+
   private onPointerUp = (e: PointerEvent) => {
+    const wasMultiTouch = this.activePointers.size > 1;
+    this.activePointers.delete(e.pointerId);
+    if (wasMultiTouch || this.activePointers.size > 0) {
+      this.pointerMoved = true;
+      return;
+    }
     if (this.titleMode || this.activeSeq || this.pointerMoved) return;
     const rect = this.renderer.domElement.getBoundingClientRect();
     _pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
@@ -1092,7 +1149,7 @@ export class ChessSceneController {
       this.hitstopTimer = Math.max(0, this.hitstopTimer - rawDt);
     } else {
       const simDt = rawDt * this.timeScale;
-      // Update mixers & mounted Knight gallop/breathing for all active pieces
+      // Update mixers, mounted Knight gallop/breathing, selection hover lift, crown bob & landing settle
       for (const p of this.allPieces) {
         p.mixer?.update(simDt);
         if (p.mount) {
@@ -1100,6 +1157,30 @@ export class ChessSceneController {
           const isSeqBattle = this.activeSeq?.kind === 'battle' && (isSeqAttacker || this.activeSeq?.defender === p);
           const isMovingNow = Boolean(isSeqAttacker && (this.activeSeq?.kind === 'move' || (this.activeSeq?.elapsed ?? 0) < 0.6));
           updateMountAnimation(p.mount, this.totalElapsed, isMovingNow, Boolean(isSeqBattle));
+        }
+        if (p.crownMesh) {
+          const cy = (p.crownMesh.userData.baseY as number | undefined) ?? p.crownMesh.position.y;
+          p.crownMesh.position.y = cy + Math.sin(this.totalElapsed * 2.4 + p.square.charCodeAt(0)) * 0.025;
+          p.crownMesh.rotation.y += simDt * 0.55;
+        }
+        if (!this.activeSeq) {
+          const isSel = p.square === this.selectedSquare;
+          let targetY = BOARD_TOP_Y + p.baseY;
+          if (isSel) {
+            targetY += 0.14 + Math.sin(this.totalElapsed * 4.2) * 0.035;
+          }
+          const bounceT = this.landingBounceMap.get(p.square);
+          if (bounceT !== undefined) {
+            const nt = bounceT + rawDt;
+            if (nt >= 0.34) {
+              this.landingBounceMap.delete(p.square);
+            } else {
+              this.landingBounceMap.set(p.square, nt);
+              const bp = nt / 0.34;
+              targetY += Math.sin(bp * Math.PI) * 0.12 * (1 - bp);
+            }
+          }
+          p.root.position.y += (targetY - p.root.position.y) * Math.min(1, rawDt * 14);
         }
       }
       this.updateActiveSequence(rawDt);
@@ -1117,12 +1198,19 @@ export class ChessSceneController {
     }
     this.vfx.update(rawDt);
 
-    // Subtle pulsing on check square overlay
+    // Subtle pulsing on check & selected square overlays
     if (this.checkSquare) {
       const checkOv = this.courtyard.highlightOverlays.get(this.checkSquare);
       if (checkOv && checkOv.visible) {
         (checkOv.material as THREE.MeshBasicMaterial).opacity =
           0.42 + Math.sin(this.totalElapsed * 5.2) * 0.16;
+      }
+    }
+    if (this.selectedSquare && this.selectedSquare !== this.checkSquare) {
+      const selOv = this.courtyard.highlightOverlays.get(this.selectedSquare);
+      if (selOv && selOv.visible) {
+        (selOv.material as THREE.MeshBasicMaterial).opacity =
+          0.42 + Math.sin(this.totalElapsed * 3.8) * 0.1;
       }
     }
 
@@ -1145,7 +1233,7 @@ export class ChessSceneController {
       );
       this.camera.lookAt(0, w / h < 0.85 ? 0.5 : 1.0, 0);
     } else if (this.cameraGoal.active) {
-      const k = 1 - Math.exp(-5.0 * rawDt);
+      const k = 1 - Math.exp(-6.2 * rawDt);
       this.camera.position.lerp(this.cameraGoal.position, k);
       this.controls.target.lerp(this.cameraGoal.target, k);
       if (
@@ -1157,6 +1245,18 @@ export class ChessSceneController {
       this.controls.update();
     } else {
       this.controls.update();
+    }
+
+    // Keep panned camera target smoothly bounded inside the courtyard arena
+    if (!this.titleMode) {
+      const targetXZ = Math.hypot(this.controls.target.x, this.controls.target.z);
+      const maxPanR = 7.6;
+      if (targetXZ > maxPanR) {
+        const s = maxPanR / targetXZ;
+        this.controls.target.x *= s;
+        this.controls.target.z *= s;
+      }
+      this.controls.target.y = Math.max(-0.35, Math.min(2.4, this.controls.target.y));
     }
 
     // Decaying trauma screen shake
@@ -1228,6 +1328,7 @@ export class ChessSceneController {
     el.removeEventListener('pointerdown', this.onPointerDown);
     el.removeEventListener('pointermove', this.onPointerMove);
     el.removeEventListener('pointerup', this.onPointerUp);
+    el.removeEventListener('pointercancel', this.onPointerCancel);
     this.controls.dispose();
     for (const p of this.allPieces) p.dispose();
     this.modelLib.dispose();

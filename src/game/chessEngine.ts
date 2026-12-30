@@ -157,13 +157,13 @@ export function needsPromotion(chess: Chess, from: string, to: string): boolean 
 }
 
 export function getGameOutcome(chess: Chess): GameOutcome | null {
-  if (!chess.isGameOver()) return null;
   if (chess.isCheckmate()) {
     return {
       winner: chess.turn() === 'w' ? 'b' : 'w',
       reason: 'checkmate',
     };
   }
+  if (!chess.isGameOver()) return null;
   if (chess.isStalemate()) {
     return { winner: 'draw', reason: 'stalemate' };
   }

@@ -507,8 +507,8 @@ export function createCourtyard(
   const bannerMatsB: THREE.MeshStandardMaterial[] = [];
   const bannerGeo = new THREE.PlaneGeometry(1.15, 3.2, 1, 6);
   const bannerSpecs: Array<[number, number, 'w' | 'b', number]> = [
-    [-3.2, -21.05, 'w', 0],
-    [3.2, -21.05, 'b', 0],
+    [-5.2, -21.05, 'w', 0],
+    [5.2, -21.05, 'b', 0],
     [-18.0, -10.4, 'w', Math.PI / 3],
     [18.0, -10.4, 'b', -Math.PI / 3],
   ];
@@ -557,7 +557,305 @@ export function createCourtyard(
     group.add(p, c);
   }
 
-  disposables.push(wallMat, roofMat, wallSegGeo, merlonGeo, bannerGeo, hillGeo, hillMat, pillarGeo, capGeo);
+  // --- Rich Courtyard Props (low draw calls, non-glare balanced materials) ---
+  const propWoodMat = new THREE.MeshStandardMaterial({ color: 0x5c3d26, roughness: 0.88, metalness: 0.04 });
+  const propIronMat = new THREE.MeshStandardMaterial({ color: 0x262930, roughness: 0.42, metalness: 0.86 });
+  const lanternGlassMat = new THREE.MeshStandardMaterial({
+    color: 0xffd28a,
+    emissive: 0xd98026,
+    emissiveIntensity: 0.62,
+    roughness: 0.35,
+  });
+  const shieldMatsW: THREE.MeshStandardMaterial[] = [];
+  const shieldMatsB: THREE.MeshStandardMaterial[] = [];
+  const pennantMeshes: THREE.Mesh[] = [];
+
+  // 1) Two Stone Archway Portals with iron portcullis gates behind Black & White walls
+  const archPillarGeo = new THREE.BoxGeometry(1.15, 5.4, 1.9);
+  const archLintelGeo = new THREE.BoxGeometry(6.6, 1.25, 2.15);
+  const archBarGeo = new THREE.CylinderGeometry(0.06, 0.06, 4.4, 6);
+  const archCrossBarGeo = new THREE.BoxGeometry(4.2, 0.14, 0.14);
+  const sconceGlowGeo = new THREE.SphereGeometry(0.16, 8, 8);
+  const archConfigs: Array<[number, number, 'w' | 'b', number]> = [
+    [0, -21.25, 'b', 0],
+    [0, 21.25, 'w', Math.PI],
+  ];
+  archConfigs.forEach(([ax, az, side, rotY]) => {
+    const ag = new THREE.Group();
+    ag.position.set(ax, 0, az);
+    ag.rotation.y = rotY;
+    const pL = new THREE.Mesh(archPillarGeo, trimMat);
+    pL.position.set(-2.55, 2.7, 0);
+    pL.castShadow = true;
+    pL.receiveShadow = true;
+    const pR = new THREE.Mesh(archPillarGeo, trimMat);
+    pR.position.set(2.55, 2.7, 0);
+    pR.castShadow = true;
+    pR.receiveShadow = true;
+    const lintel = new THREE.Mesh(archLintelGeo, trimMat);
+    lintel.position.set(0, 5.4, 0);
+    lintel.castShadow = true;
+    const recess = new THREE.Mesh(
+      new THREE.PlaneGeometry(4.0, 4.8),
+      new THREE.MeshBasicMaterial({ color: 0x110c0b }),
+    );
+    recess.position.set(0, 2.4, 0.25);
+    disposables.push(recess.geometry, recess.material as THREE.Material);
+    ag.add(pL, pR, lintel, recess);
+
+    // Portcullis iron bars
+    for (let bx = -1.6; bx <= 1.61; bx += 0.64) {
+      const bar = new THREE.Mesh(archBarGeo, propIronMat);
+      bar.position.set(bx, 2.55, 0.55);
+      ag.add(bar);
+    }
+    for (const cy of [1.4, 2.8, 4.0]) {
+      const cbar = new THREE.Mesh(archCrossBarGeo, propIronMat);
+      cbar.position.set(0, cy, 0.55);
+      ag.add(cbar);
+    }
+    // Flanking warm wall sconces on archway pillars
+    for (const sx of [-2.55, 2.55]) {
+      const bracket = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.42, 0.34), propIronMat);
+      bracket.position.set(sx, 3.1, 1.04);
+      const glow = new THREE.Mesh(sconceGlowGeo, lanternGlassMat);
+      glow.position.set(sx, 3.4, 1.12);
+      ag.add(bracket, glow);
+      disposables.push(bracket.geometry);
+    }
+    // Heraldic crest plate above gate
+    const crestMat = new THREE.MeshStandardMaterial({
+      color: side === 'w' ? 0x2563eb : 0xb91c1c,
+      roughness: 0.5,
+      metalness: 0.3,
+    });
+    if (side === 'w') shieldMatsW.push(crestMat);
+    else shieldMatsB.push(crestMat);
+    const crest = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.42, 0.14, 6), crestMat);
+    crest.rotation.x = Math.PI / 2;
+    crest.position.set(0, 5.4, 1.12);
+    ag.add(crest);
+    disposables.push(crest.geometry, crestMat);
+    group.add(ag);
+  });
+
+  // 2) Two Weapon Racks with crossed spears & heraldic shields on left/right flanks
+  const rackPostGeo = new THREE.BoxGeometry(0.16, 1.55, 0.16);
+  const rackBeamGeo = new THREE.BoxGeometry(2.1, 0.14, 0.18);
+  const spearShaftGeo = new THREE.CylinderGeometry(0.032, 0.035, 2.35, 6);
+  const spearTipGeo = new THREE.ConeGeometry(0.085, 0.32, 6);
+  const shieldFaceGeo = new THREE.BoxGeometry(0.62, 0.78, 0.1);
+  const rackConfigs: Array<[number, number, number, 'w' | 'b']> = [
+    [-11.2, 0, Math.PI / 2, 'w'],
+    [11.2, 0, -Math.PI / 2, 'b'],
+  ];
+  rackConfigs.forEach(([rx, rz, rotY, side]) => {
+    const rg = new THREE.Group();
+    rg.position.set(rx, 0, rz);
+    rg.rotation.y = rotY;
+    const pL = new THREE.Mesh(rackPostGeo, propWoodMat);
+    pL.position.set(-0.92, 0.78, 0);
+    pL.castShadow = true;
+    const pR = new THREE.Mesh(rackPostGeo, propWoodMat);
+    pR.position.set(0.92, 0.78, 0);
+    pR.castShadow = true;
+    const beamTop = new THREE.Mesh(rackBeamGeo, propWoodMat);
+    beamTop.position.set(0, 1.38, 0);
+    const beamLow = new THREE.Mesh(rackBeamGeo, propWoodMat);
+    beamLow.position.set(0, 0.44, 0);
+    rg.add(pL, pR, beamTop, beamLow);
+
+    for (let i = -1; i <= 1; i++) {
+      const spear = new THREE.Group();
+      spear.position.set(i * 0.56, 1.24, 0.1);
+      spear.rotation.z = i * 0.14;
+      spear.rotation.x = -0.14;
+      const shaft = new THREE.Mesh(spearShaftGeo, propWoodMat);
+      const tip = new THREE.Mesh(spearTipGeo, propIronMat);
+      tip.position.y = 1.28;
+      spear.add(shaft, tip);
+      rg.add(spear);
+    }
+
+    const sMat = new THREE.MeshStandardMaterial({
+      color: side === 'w' ? 0x2563eb : 0xb91c1c,
+      roughness: 0.45,
+      metalness: 0.35,
+    });
+    if (side === 'w') shieldMatsW.push(sMat);
+    else shieldMatsB.push(sMat);
+    const shield = new THREE.Mesh(shieldFaceGeo, sMat);
+    shield.position.set(0, 0.84, 0.24);
+    shield.rotation.x = -0.18;
+    shield.castShadow = true;
+    const boss = new THREE.Mesh(new THREE.SphereGeometry(0.11, 8, 8), goldTrimMat);
+    boss.position.set(0, 0.84, 0.31);
+    rg.add(shield, boss);
+    disposables.push(sMat, boss.geometry);
+    group.add(rg);
+  });
+
+  // 3) Wooden Barrels & Supply Crates nestled beside courtyard pillars
+  const barrelGeo = new THREE.CylinderGeometry(0.32, 0.3, 0.82, 10);
+  const hoopGeo = new THREE.TorusGeometry(0.318, 0.024, 6, 12);
+  const crateGeo = new THREE.BoxGeometry(0.76, 0.68, 0.76);
+  const clusters: Array<{ x: number; z: number; rot: number }> = [
+    { x: -10.4, z: -7.1, rot: 0.4 },
+    { x: 10.4, z: -7.1, rot: -0.5 },
+    { x: -10.4, z: 7.1, rot: 0.8 },
+    { x: 10.4, z: 7.1, rot: -0.9 },
+  ];
+  clusters.forEach(({ x, z, rot }) => {
+    const cg = new THREE.Group();
+    cg.position.set(x, 0, z);
+    cg.rotation.y = rot;
+    const barrel = new THREE.Mesh(barrelGeo, propWoodMat);
+    barrel.position.set(-0.42, 0.41, 0.28);
+    barrel.castShadow = true;
+    barrel.receiveShadow = true;
+    const h1 = new THREE.Mesh(hoopGeo, propIronMat);
+    h1.rotation.x = Math.PI / 2;
+    h1.position.set(-0.42, 0.22, 0.28);
+    const h2 = h1.clone();
+    h2.position.y = 0.62;
+    const crate = new THREE.Mesh(crateGeo, propWoodMat);
+    crate.position.set(0.38, 0.34, -0.2);
+    crate.rotation.y = 0.22;
+    crate.castShadow = true;
+    crate.receiveShadow = true;
+    cg.add(barrel, h1, h2, crate);
+    group.add(cg);
+  });
+
+  // 4) Four Standing Courtyard Pennant Poles with waving swallowtail banners
+  const poleGeo = new THREE.CylinderGeometry(0.055, 0.07, 4.9, 8);
+  const finialGeo = new THREE.ConeGeometry(0.11, 0.34, 6);
+  const pennantGeo = new THREE.PlaneGeometry(1.38, 0.72, 6, 1);
+  const pennantSpecs: Array<[number, number, 'w' | 'b', number]> = [
+    [-8.6, -9.8, 'b', 0.35],
+    [8.6, -9.8, 'b', -0.35],
+    [-8.6, 9.8, 'w', -0.35],
+    [8.6, 9.8, 'w', 0.35],
+  ];
+  pennantSpecs.forEach(([px, pz, side, rotY]) => {
+    const pg = new THREE.Group();
+    pg.position.set(px, 0, pz);
+    pg.rotation.y = rotY;
+    const plinth = new THREE.Mesh(new THREE.CylinderGeometry(0.34, 0.42, 0.38, 8), trimMat);
+    plinth.position.y = 0.19;
+    plinth.castShadow = true;
+    const pole = new THREE.Mesh(poleGeo, propIronMat);
+    pole.position.y = 2.6;
+    pole.castShadow = true;
+    const finial = new THREE.Mesh(finialGeo, goldTrimMat);
+    finial.position.y = 5.2;
+    const pMat = new THREE.MeshStandardMaterial({
+      color: side === 'w' ? 0x2563eb : 0xb91c1c,
+      roughness: 0.78,
+      metalness: 0.06,
+      side: THREE.DoubleSide,
+    });
+    if (side === 'w') bannerMatsW.push(pMat);
+    else bannerMatsB.push(pMat);
+    const cloth = new THREE.Mesh(pennantGeo, pMat);
+    cloth.position.set(0.7, 4.45, 0);
+    cloth.castShadow = true;
+    pg.add(plinth, pole, finial, cloth);
+    group.add(pg);
+    pennantMeshes.push(cloth);
+    disposables.push(plinth.geometry, pMat);
+  });
+
+  // 5) Four Low-Profile Stone Corner Lantern Bollards on outer board dais
+  const bollardGeo = new THREE.BoxGeometry(0.46, 0.56, 0.46);
+  const lanternBodyGeo = new THREE.BoxGeometry(0.28, 0.34, 0.28);
+  const lanternCapGeo = new THREE.ConeGeometry(0.28, 0.2, 4);
+  const bDist = BOARD_SIZE / 2 + 1.04;
+  for (const [bx, bz] of [
+    [-bDist, -bDist],
+    [bDist, -bDist],
+    [-bDist, bDist],
+    [bDist, bDist],
+  ]) {
+    const bg = new THREE.Group();
+    bg.position.set(bx, 0, bz);
+    const base = new THREE.Mesh(bollardGeo, trimMat);
+    base.position.y = 0.28;
+    base.castShadow = true;
+    const glass = new THREE.Mesh(lanternBodyGeo, lanternGlassMat);
+    glass.position.y = 0.72;
+    const roof = new THREE.Mesh(lanternCapGeo, propIronMat);
+    roof.position.y = 0.99;
+    roof.rotation.y = Math.PI / 4;
+    bg.add(base, glass, roof);
+    group.add(bg);
+  }
+
+  // 6) Ambient drifting golden atmospheric dust/firefly motes
+  const moteCount = isLowQuality ? 28 : 68;
+  const motePositions = new Float32Array(moteCount * 3);
+  const motePhases = new Float32Array(moteCount);
+  const moteBaseY = new Float32Array(moteCount);
+  for (let i = 0; i < moteCount; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const radius = 5.2 + Math.random() * 14.5;
+    motePositions[i * 3] = Math.cos(angle) * radius;
+    const by = 0.6 + Math.random() * 5.2;
+    moteBaseY[i] = by;
+    motePositions[i * 3 + 1] = by;
+    motePositions[i * 3 + 2] = Math.sin(angle) * radius;
+    motePhases[i] = Math.random() * Math.PI * 2;
+  }
+  const moteGeo = new THREE.BufferGeometry();
+  moteGeo.setAttribute('position', new THREE.BufferAttribute(motePositions, 3));
+  const moteMat = new THREE.PointsMaterial({
+    map: textures.glowSpriteMap,
+    color: 0xffcf7a,
+    size: isLowQuality ? 0.22 : 0.28,
+    transparent: true,
+    opacity: 0.42,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  const motes = new THREE.Points(moteGeo, moteMat);
+  motes.name = 'AmbientMotes';
+  group.add(motes);
+
+  disposables.push(
+    wallMat,
+    roofMat,
+    wallSegGeo,
+    merlonGeo,
+    bannerGeo,
+    hillGeo,
+    hillMat,
+    pillarGeo,
+    capGeo,
+    propWoodMat,
+    propIronMat,
+    lanternGlassMat,
+    archPillarGeo,
+    archLintelGeo,
+    archBarGeo,
+    archCrossBarGeo,
+    sconceGlowGeo,
+    rackPostGeo,
+    rackBeamGeo,
+    spearShaftGeo,
+    spearTipGeo,
+    shieldFaceGeo,
+    barrelGeo,
+    hoopGeo,
+    crateGeo,
+    poleGeo,
+    finialGeo,
+    pennantGeo,
+    bollardGeo,
+    lanternBodyGeo,
+    lanternCapGeo,
+    moteGeo,
+    moteMat,
+  );
 
   const applyTheme = (board: BoardTheme, arena: ArenaTheme, ring: RingPalette) => {
     // Board materials
@@ -580,16 +878,20 @@ export function createCourtyard(
     wallMat.color.setHex(arena.wallTint);
     roofMat.color.setHex(arena.roofColor);
 
-    // Torches
+    // Torches & lanterns
     for (const t of torches) {
       t.light.color.setHex(arena.torchColor);
       t.intensityScale = arena.torchIntensityScale;
       (t.halo.material as THREE.SpriteMaterial).color.setHex(arena.torchColor);
     }
+    lanternGlassMat.emissive.setHex(arena.torchColor);
+    moteMat.color.setHex(arena.torchColor);
 
-    // Heraldic banners match custom team palette
+    // Heraldic banners & shields match custom team palette
     for (const m of bannerMatsW) m.color.setHex(ring.w.bannerHex);
     for (const m of bannerMatsB) m.color.setHex(ring.b.bannerHex);
+    for (const m of shieldMatsW) m.color.setHex(ring.w.bannerHex);
+    for (const m of shieldMatsB) m.color.setHex(ring.b.bannerHex);
   };
 
   const setKothMarkersVisible = (visible: boolean) => {
@@ -612,6 +914,18 @@ export function createCourtyard(
       banners[i].rotation.x = 0.05 + Math.sin(elapsed * 2.1 + i * 1.3) * 0.06;
       banners[i].rotation.z = Math.cos(elapsed * 1.6 + i * 0.9) * 0.03;
     }
+    for (let i = 0; i < pennantMeshes.length; i++) {
+      pennantMeshes[i].rotation.y = Math.sin(elapsed * 2.8 + i * 1.7) * 0.14;
+      pennantMeshes[i].rotation.z = Math.sin(elapsed * 2.1 + i * 0.9) * 0.035;
+    }
+    const posAttr = moteGeo.getAttribute('position') as THREE.BufferAttribute;
+    const arr = posAttr.array as Float32Array;
+    for (let i = 0; i < moteCount; i++) {
+      const ph = motePhases[i];
+      arr[i * 3 + 1] = moteBaseY[i] + Math.sin(elapsed * 0.6 + ph) * 0.52;
+      arr[i * 3] += Math.sin(elapsed * 0.25 + ph) * 0.002;
+    }
+    posAttr.needsUpdate = true;
   };
 
   return {

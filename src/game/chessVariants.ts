@@ -136,10 +136,11 @@ export function getVariantOutcome(
     if (whiteChecks >= 3) return { winner: 'w', reason: 'three-check' };
     if (blackChecks >= 3) return { winner: 'b', reason: 'three-check' };
   }
-  if (!chess.isGameOver()) return null;
+  // Always prioritize checkmate ahead of any draw rule (e.g. 50-move / repetition)
   if (chess.isCheckmate()) {
     return { winner: chess.turn() === 'w' ? 'b' : 'w', reason: 'checkmate' };
   }
+  if (!chess.isGameOver()) return null;
   if (chess.isStalemate()) return { winner: 'draw', reason: 'stalemate' };
   if (chess.isInsufficientMaterial()) return { winner: 'draw', reason: 'insufficient' };
   if (chess.isThreefoldRepetition()) return { winner: 'draw', reason: 'threefold' };

@@ -45,6 +45,9 @@ test('detects checkmate and stalemate outcomes', () => {
   const mate = new Chess('rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3');
   assert.deepEqual(getGameOutcome(mate), { winner: 'b', reason: 'checkmate' });
 
+  const mateAt50 = new Chess('k7/1Q6/2K5/8/8/8/8/8 b - - 100 60');
+  assert.deepEqual(getGameOutcome(mateAt50), { winner: 'w', reason: 'checkmate' });
+
   const stale = new Chess('7k/5Q2/6K1/8/8/8/8/8 b - - 0 1');
   assert.deepEqual(getGameOutcome(stale), { winner: 'draw', reason: 'stalemate' });
 });

@@ -45,6 +45,8 @@ export interface PieceInstance {
   currentAction: THREE.AnimationAction | null;
   iconSprite: THREE.Sprite;
   contactShadow: THREE.Mesh;
+  crownMesh: THREE.Object3D | null;
+  baseY: number;
   materials: THREE.MeshStandardMaterial[];
   baseEmissive: Map<THREE.MeshStandardMaterial, { hex: number; intensity: number }>;
   dispose: () => void;
@@ -238,6 +240,8 @@ export class ModelLibrary {
       currentAction: null,
       iconSprite,
       contactShadow,
+      crownMesh: null,
+      baseY: 0,
       materials,
       baseEmissive,
       dispose: () => {
@@ -372,11 +376,14 @@ export class ModelLibrary {
       : (mount ? 1.55 : spec.scale * 2.8);
 
     // Attach ornate gold crown for King and Queen perched cleanly above helmet/hat
+    let crownMesh: THREE.Object3D | null = null;
     if (spec.hasCrown) {
       const crown = buildGoldCrown(type === 'k');
       crown.position.set(0, topLocalY - 0.04, 0);
       crown.scale.setScalar(type === 'k' ? 0.62 : 0.56);
+      crown.userData.baseY = crown.position.y;
       root.add(crown);
+      crownMesh = crown;
     }
 
     // Floating piece medallion sprite
@@ -428,6 +435,8 @@ export class ModelLibrary {
       currentAction: idleAction ?? null,
       iconSprite,
       contactShadow,
+      crownMesh,
+      baseY: 0,
       materials,
       baseEmissive,
       dispose: () => {

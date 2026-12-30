@@ -175,6 +175,7 @@ export function GameOverModal({
   playerColor,
   moveCount,
   rematchVotes,
+  captureCount = 0,
   whiteLabel = 'Adventurers',
   blackLabel = 'Skeletons',
   onRestart,
@@ -186,6 +187,7 @@ export function GameOverModal({
   playerColor: PieceColor;
   moveCount: number;
   rematchVotes: PieceColor[];
+  captureCount?: number;
   whiteLabel?: string;
   blackLabel?: string;
   onRestart: () => void;
@@ -194,7 +196,7 @@ export function GameOverModal({
 }) {
   const reasonLabel: Record<GameOutcome['reason'], string> = {
     checkmate: 'Checkmate',
-    stalemate: 'Stalemate',
+    stalemate: 'Stalemate (Draw)',
     insufficient: 'Insufficient Material',
     threefold: 'Threefold Repetition',
     'fifty-move': '50-Move Rule',
@@ -206,6 +208,14 @@ export function GameOverModal({
     'three-check': 'Three Checks Delivered!',
     'dama-capture': 'All Opponent Pieces Captured!',
     'dama-blocked': 'No Legal Moves Left!',
+  };
+
+  const reasonDetail: Partial<Record<GameOutcome['reason'], string>> = {
+    checkmate: 'The enemy King is in check with no way to escape.',
+    stalemate: 'The King is NOT in check, but has no legal moves — a draw by official chess rules.',
+    insufficient: 'Neither army has enough pieces left to force a checkmate.',
+    threefold: 'The exact same board position was repeated three times.',
+    'fifty-move': '50 moves passed without a pawn push or capture.',
   };
 
   const title =
@@ -224,32 +234,48 @@ export function GameOverModal({
             : `${blackLabel} Win`;
 
   const alreadyVoted = rematchVotes.includes(playerColor);
+  const detail = reasonDetail[outcome.reason];
 
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-4"
-      style={{ background: 'rgba(12, 9, 8, 0.78)' }}
+      style={{ background: 'rgba(10, 7, 6, 0.8)' }}
       role="dialog"
       aria-modal="true"
       aria-label="Match Result"
     >
-      <div className="panel-stone rounded-xl p-6 w-full max-w-sm max-h-[90dvh] overflow-y-auto history-scroll text-center space-y-5">
-        <div className="mx-auto w-14 h-14 rounded-full flex items-center justify-center bg-amber-950/90 border border-amber-400/50 text-amber-300">
-          {outcome.winner === 'draw' ? <Swords className="w-7 h-7" /> : <Crown className="w-7 h-7" />}
+      <div className="panel-stone rounded-2xl p-6 w-full max-w-sm max-h-[90dvh] overflow-y-auto history-scroll text-center space-y-4">
+        <div
+          className={`mx-auto w-16 h-16 rounded-full flex items-center justify-center border-2 crest-pop ${
+            outcome.winner === 'draw'
+              ? 'bg-stone-900 border-stone-400/60 text-stone-200'
+              : 'bg-amber-950/90 border-amber-400 text-amber-300 shadow-[0_0_24px_rgba(245,158,11,0.32)]'
+          }`}
+        >
+          {outcome.winner === 'draw' ? <Swords className="w-8 h-8" /> : <Crown className="w-8 h-8" />}
         </div>
         <div>
-          <h2 className="font-display text-2xl font-extrabold text-amber-100">{title}</h2>
-          <p className="text-sm text-amber-300/90 mt-1">{reasonLabel[outcome.reason]}</p>
+          <h2 className="font-display text-2xl sm:text-3xl font-extrabold tracking-wide text-amber-100">
+            {title}
+          </h2>
+          <p className="text-sm font-semibold text-amber-300/95 mt-1">{reasonLabel[outcome.reason]}</p>
+          {detail && (
+            <p className="text-xs text-stone-300/90 mt-1.5 leading-relaxed px-2">{detail}</p>
+          )}
         </div>
 
-        <div className="grid grid-cols-2 gap-3 text-center">
-          <div className="rounded-lg bg-stone-950/80 border border-amber-500/20 py-2.5">
-            <div className="text-[10px] uppercase tracking-wider text-stone-400">Moves</div>
-            <div className="font-display text-xl font-bold text-stone-100 tabular-nums">{moveCount}</div>
+        <div className="grid grid-cols-3 gap-2 text-center">
+          <div className="rounded-lg bg-stone-950/85 border border-amber-500/20 py-2">
+            <div className="text-[9px] uppercase tracking-wider text-stone-400">Moves</div>
+            <div className="font-display text-lg font-bold text-stone-100 tabular-nums">{moveCount}</div>
           </div>
-          <div className="rounded-lg bg-stone-950/80 border border-amber-500/20 py-2.5">
-            <div className="text-[10px] uppercase tracking-wider text-stone-400">Mode</div>
-            <div className="font-display text-base font-bold text-stone-100 capitalize pt-0.5">{mode}</div>
+          <div className="rounded-lg bg-stone-950/85 border border-amber-500/20 py-2">
+            <div className="text-[9px] uppercase tracking-wider text-stone-400">Captures</div>
+            <div className="font-display text-lg font-bold text-amber-200 tabular-nums">{captureCount}</div>
+          </div>
+          <div className="rounded-lg bg-stone-950/85 border border-amber-500/20 py-2">
+            <div className="text-[9px] uppercase tracking-wider text-stone-400">Mode</div>
+            <div className="font-display text-sm font-bold text-stone-100 capitalize pt-1">{mode}</div>
           </div>
         </div>
 
