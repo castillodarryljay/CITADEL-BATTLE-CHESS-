@@ -1,4 +1,6 @@
 import * as THREE from 'three';
+import { KOTH_CENTER_SQUARES } from '../game/chessVariants';
+import type { ArenaTheme, BoardTheme, RingPalette } from '../game/themes';
 import type { ProceduralTextureSet } from './textures';
 
 export const SQUARE_SIZE = 1.15;
@@ -8,8 +10,10 @@ export const BOARD_TOP_Y = 0.24;
 export interface TorchRig {
   flame: THREE.Mesh;
   innerFlame: THREE.Mesh;
+  halo: THREE.Sprite;
   light: THREE.PointLight;
   baseIntensity: number;
+  intensityScale: number;
   phase: number;
 }
 
@@ -18,22 +22,24 @@ export interface CourtyardResult {
   squareMeshes: THREE.Mesh[];
   squareMap: Map<string, THREE.Mesh>;
   highlightOverlays: Map<string, THREE.Mesh>;
+  kothMarkers: THREE.Mesh[];
   torches: TorchRig[];
   banners: THREE.Mesh[];
+  applyTheme: (board: BoardTheme, arena: ArenaTheme, ring: RingPalette) => void;
+  setKothMarkersVisible: (visible: boolean) => void;
   update: (elapsed: number, dt: number) => void;
   dispose: () => void;
 }
 
 export function squareToWorld(square: string): THREE.Vector3 {
-  const file = square.charCodeAt(0) - 97; // a=0..h=7
-  const rank = Number(square[1]) - 1; // 1=0..8=7
+  const file = square.charCodeAt(0) - 97;
+  const rank = Number(square[1]) - 1;
   const x = (file - 3.5) * SQUARE_SIZE;
-  // White starts at rank 1 (z > 0), Black starts at rank 8 (z < 0)
   const z = (3.5 - rank) * SQUARE_SIZE;
   return new THREE.Vector3(x, BOARD_TOP_Y, z);
 }
 
-function createSunsetSkyDome(): THREE.Mesh {
+function createSunsetSkyDome(): { mesh: THREE.Mesh; mat: THREE.ShaderMaterial } {
   const skyGeo = new THREE.SphereGeometry(85, 32, 20);
   const skyMat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
@@ -42,6 +48,8 @@ function createSunsetSkyDome(): THREE.Mesh {
       uTopColor: { value: new THREE.Color(0x181c36) },
       uMidColor: { value: new THREE.Color(0x6d3b4c) },
       uHorizonColor: { value: new THREE.Color(0xe68449) },
+      uSunColor: { value: new THREE.Vector3(0.95, 0.62, 0.30) },
+      uCloudColor: { value: new THREE.Vector3(0.86, 0.58, 0.40) },
       uSunDir: { value: new THREE.Vector3(-0.48, 0.18, -0.86).normalize() },
       uTime: { value: 0 },
     },
@@ -57,6 +65,8 @@ function createSunsetSkyDome(): THREE.Mesh {
       uniform vec3 uTopColor;
       uniform vec3 uMidColor;
       uniform vec3 uHorizonColor;
+      uniform vec3 uSunColor;
+      uniform vec3 uCloudColor;
       uniform vec3 uSunDir;
       varying vec3 vWorldDir;
       void main() {
@@ -65,19 +75,18 @@ function createSunsetSkyDome(): THREE.Mesh {
         vec3 col = mix(uHorizonColor, uMidColor, smoothstep(0.0, 0.28, h));
         col = mix(col, uTopColor, smoothstep(0.24, 0.85, h));
         float sunAmt = max(dot(d, uSunDir), 0.0);
-        col += vec3(0.95, 0.62, 0.30) * pow(sunAmt, 14.0) * 0.36;
-        col += vec3(0.98, 0.85, 0.62) * smoothstep(0.9965, 0.999, sunAmt) * 0.72;
-        // Soft cloud bands near horizon
+        col += uSunColor * pow(sunAmt, 14.0) * 0.36;
+        col += vec3(0.98, 0.88, 0.72) * smoothstep(0.9965, 0.999, sunAmt) * 0.62;
         float band = sin(d.x * 11.0 + d.z * 7.0) * cos(d.z * 9.0 - d.x * 5.0);
         float cloudMask = smoothstep(0.04, 0.26, d.y) * (1.0 - smoothstep(0.28, 0.58, d.y));
-        col = mix(col, vec3(0.86, 0.58, 0.40), max(band, 0.0) * cloudMask * 0.18);
+        col = mix(col, uCloudColor, max(band, 0.0) * cloudMask * 0.18);
         gl_FragColor = vec4(col, 1.0);
       }
     `,
   });
   const mesh = new THREE.Mesh(skyGeo, skyMat);
   mesh.name = 'SunsetSkyDome';
-  return mesh;
+  return { mesh, mat: skyMat };
 }
 
 function makeCoordinateStripTexture(labels: string[], horizontal: boolean): THREE.CanvasTexture {
@@ -125,7 +134,6 @@ function buildCompositeTorch(
   const stoneMat = new THREE.MeshStandardMaterial({ color: 0x3b332d, roughness: 0.9, metalness: 0.05 });
   const ironMat = new THREE.MeshStandardMaterial({ color: 0x1e2026, roughness: 0.38, metalness: 0.88 });
 
-  // Stepped stone pedestal base
   const plinth = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.32, 0.92), stoneMat);
   plinth.position.y = 0.16;
   plinth.castShadow = true;
@@ -135,7 +143,6 @@ function buildCompositeTorch(
   plinthCap.castShadow = true;
   plinthCap.receiveShadow = true;
 
-  // Wrought iron pillar + brazier bowl
   const post = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.16, 1.35, 8), ironMat);
   post.position.y = 1.2;
   post.castShadow = true;
@@ -159,7 +166,6 @@ function buildCompositeTorch(
   );
   coals.position.y = 2.02;
 
-  // 4 forged prongs around brazier
   const prongGeo = new THREE.BoxGeometry(0.055, 0.36, 0.055);
   for (let i = 0; i < 4; i++) {
     const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
@@ -170,7 +176,6 @@ function buildCompositeTorch(
     group.add(prong);
   }
 
-  // Animated outer & inner flame cones
   const flame = new THREE.Mesh(
     new THREE.ConeGeometry(0.24, 0.76, 8),
     new THREE.MeshBasicMaterial({ color: 0xf96518, transparent: true, opacity: 0.88 }),
@@ -183,19 +188,18 @@ function buildCompositeTorch(
   );
   innerFlame.position.y = 2.28;
 
-  // Warm additive halo around torch flame (kept tight so it never fogs the board)
   const halo = new THREE.Sprite(
     new THREE.SpriteMaterial({
       map: glowTex,
       color: 0xf08c32,
       transparent: true,
-      opacity: 0.26,
+      opacity: 0.24,
       blending: THREE.AdditiveBlending,
       depthWrite: false,
     }),
   );
   halo.position.y = 2.4;
-  halo.scale.set(1.75, 1.75, 1);
+  halo.scale.set(1.7, 1.7, 1);
   group.add(halo);
 
   const baseIntensity = isLowQuality ? 2.4 : 3.2;
@@ -205,11 +209,19 @@ function buildCompositeTorch(
   group.add(plinth, plinthCap, post, collar, bowl, coals, flame, innerFlame, light);
   return {
     group,
-    rig: { flame, innerFlame, light, baseIntensity, phase },
+    rig: { flame, innerFlame, halo, light, baseIntensity, intensityScale: 1.0, phase },
   };
 }
 
-function buildTower(x: number, z: number, height: number, radius: number, wallMat: THREE.Material, stoneTrim: THREE.Material, roofMat: THREE.Material): THREE.Group {
+function buildTower(
+  x: number,
+  z: number,
+  height: number,
+  radius: number,
+  wallMat: THREE.Material,
+  stoneTrim: THREE.Material,
+  roofMat: THREE.Material,
+): THREE.Group {
   const g = new THREE.Group();
   g.position.set(x, 0, z);
 
@@ -229,7 +241,6 @@ function buildTower(x: number, z: number, height: number, radius: number, wallMa
   roof.castShadow = true;
   g.add(roof);
 
-  // Battlement merlons
   const merlonGeo = new THREE.BoxGeometry(0.85, 0.75, 0.55);
   for (let i = 0; i < 8; i++) {
     const a = (i / 8) * Math.PI * 2;
@@ -239,7 +250,6 @@ function buildTower(x: number, z: number, height: number, radius: number, wallMa
     g.add(m);
   }
 
-  // Warm slit window glow
   const winMat = new THREE.MeshBasicMaterial({ color: 0xd99b52 });
   const win = new THREE.Mesh(new THREE.BoxGeometry(0.38, 1.05, 0.14), winMat);
   win.position.set(0, height * 0.68, radius * 1.01);
@@ -256,11 +266,9 @@ export function createCourtyard(
   const group = new THREE.Group();
   const disposables: Array<{ dispose: () => void }> = [];
 
-  // Sunset Sky
-  const sky = createSunsetSkyDome();
+  const { mesh: sky, mat: skyMat } = createSunsetSkyDome();
   group.add(sky);
 
-  // Courtyard cobblestone ground tinted deeper so stone board & armies pop clearly
   const groundMat = new THREE.MeshStandardMaterial({
     color: 0x6f5e55,
     map: textures.cobbleMap,
@@ -276,12 +284,16 @@ export function createCourtyard(
   group.add(ground);
   disposables.push(ground.geometry, groundMat);
 
-  // Raised stone board plinth
   const trimMat = new THREE.MeshStandardMaterial({
     color: 0x403832,
     roughness: 0.84,
     metalness: 0.08,
     envMapIntensity: 0.2,
+  });
+  const lowerStepMat = new THREE.MeshStandardMaterial({
+    color: 0x3b342e,
+    roughness: 0.86,
+    metalness: 0.06,
   });
   const goldTrimMat = new THREE.MeshStandardMaterial({
     color: 0xb68a3e,
@@ -301,13 +313,12 @@ export function createCourtyard(
 
   const lowerStep = new THREE.Mesh(
     new THREE.BoxGeometry(BOARD_SIZE + 2.45, 0.12, BOARD_SIZE + 2.45),
-    new THREE.MeshStandardMaterial({ color: 0x3b342e, roughness: 0.86, metalness: 0.06 }),
+    lowerStepMat,
   );
   lowerStep.position.y = 0.02;
   lowerStep.receiveShadow = true;
   group.add(lowerStep);
 
-  // Fine brass border inlay framing the 8x8 playing grid
   const inlayBarNS = new THREE.BoxGeometry(BOARD_SIZE + 0.16, 0.04, 0.08);
   const inlayBarEW = new THREE.BoxGeometry(0.08, 0.04, BOARD_SIZE + 0.16);
   const nBar = new THREE.Mesh(inlayBarNS, goldTrimMat);
@@ -320,7 +331,6 @@ export function createCourtyard(
   eBar.position.x = BOARD_SIZE / 2 + 0.04;
   group.add(nBar, sBar, wBar, eBar);
 
-  // Engraved coordinate strips along board border
   const filesTex = makeCoordinateStripTexture(['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'], true);
   const ranksTex = makeCoordinateStripTexture(['8', '7', '6', '5', '4', '3', '2', '1'], false);
   const stripMatF = new THREE.MeshStandardMaterial({ map: filesTex, roughness: 0.78, metalness: 0.1 });
@@ -338,9 +348,8 @@ export function createCourtyard(
   const stripE = stripW.clone();
   stripE.position.x = BOARD_SIZE / 2 + 0.4;
   group.add(stripS, stripN, stripW, stripE);
-  disposables.push(filesTex, ranksTex, stripMatF, stripMatR, stripNS, stripEW);
+  disposables.push(filesTex, ranksTex, stripMatF, stripMatR, stripNS, stripEW, lowerStepMat);
 
-  // 8x8 matte stone chess squares (zero specular blowout)
   const tileGeo = new THREE.BoxGeometry(SQUARE_SIZE * 0.992, 0.12, SQUARE_SIZE * 0.992);
   const lightMat = new THREE.MeshStandardMaterial({
     color: 0xd9cdbd,
@@ -403,7 +412,27 @@ export function createCourtyard(
   }
   disposables.push(tileGeo, lightMat, darkMat, overlayGeo);
 
-  // Corner castle braziers / torches
+  // Subtle gold frame markers for King of the Hill center squares (d4, d5, e4, e5)
+  const kothMarkers: THREE.Mesh[] = [];
+  const kothRingGeo = new THREE.RingGeometry(SQUARE_SIZE * 0.36, SQUARE_SIZE * 0.44, 4);
+  const kothMat = new THREE.MeshBasicMaterial({
+    color: 0xdca93c,
+    transparent: true,
+    opacity: 0.48,
+    depthWrite: false,
+  });
+  for (const sq of KOTH_CENTER_SQUARES) {
+    const pos = squareToWorld(sq);
+    const marker = new THREE.Mesh(kothRingGeo, kothMat);
+    marker.rotation.x = -Math.PI / 2;
+    marker.rotation.z = Math.PI / 4;
+    marker.position.set(pos.x, BOARD_TOP_Y + 0.009, pos.z);
+    marker.visible = false;
+    group.add(marker);
+    kothMarkers.push(marker);
+  }
+  disposables.push(kothRingGeo, kothMat);
+
   const torches: TorchRig[] = [];
   const torchDist = BOARD_SIZE / 2 + 1.95;
   const torchCoords: Array<[number, number, number]> = [
@@ -424,7 +453,6 @@ export function createCourtyard(
     torches.push(rig);
   });
 
-  // Surrounding castle courtyard battlements, archways & towers
   const wallMat = new THREE.MeshStandardMaterial({
     color: 0x6f5d54,
     map: textures.wallMap,
@@ -441,7 +469,6 @@ export function createCourtyard(
     envMapIntensity: 0.18,
   });
 
-  // Complete 12-sided curtain wall framing the courtyard with wide interior room for mobile cameras
   const wallRadius = 22.0;
   const segCount = 12;
   const wallSegLen = 12.2;
@@ -470,22 +497,22 @@ export function createCourtyard(
     group.add(wallGroup);
   }
 
-  // Grand backdrop keep towers (hero vista landmarks)
   group.add(buildTower(-17.2, -17.2, 12.2, 2.75, wallMat, trimMat, roofMat));
   group.add(buildTower(17.2, -17.2, 12.2, 2.75, wallMat, trimMat, roofMat));
   group.add(buildTower(-19.8, 6.2, 9.5, 2.2, wallMat, trimMat, roofMat));
   group.add(buildTower(19.8, 6.2, 9.5, 2.2, wallMat, trimMat, roofMat));
 
-  // Swaying heraldic banners anchored directly onto the inner north & flank ramparts
   const banners: THREE.Mesh[] = [];
+  const bannerMatsW: THREE.MeshStandardMaterial[] = [];
+  const bannerMatsB: THREE.MeshStandardMaterial[] = [];
   const bannerGeo = new THREE.PlaneGeometry(1.15, 3.2, 1, 6);
-  const bannerSpecs: Array<[number, number, number, number]> = [
-    [-3.2, -21.05, 0x2563eb, 0],
-    [3.2, -21.05, 0xb91c1c, 0],
-    [-18.0, -10.4, 0x2563eb, Math.PI / 3],
-    [18.0, -10.4, 0xb91c1c, -Math.PI / 3],
+  const bannerSpecs: Array<[number, number, 'w' | 'b', number]> = [
+    [-3.2, -21.05, 'w', 0],
+    [3.2, -21.05, 'b', 0],
+    [-18.0, -10.4, 'w', Math.PI / 3],
+    [18.0, -10.4, 'b', -Math.PI / 3],
   ];
-  bannerSpecs.forEach(([x, z, col, rotY]) => {
+  bannerSpecs.forEach(([x, z, side, rotY]) => {
     const bGroup = new THREE.Group();
     bGroup.position.set(x, 0, z);
     bGroup.rotation.y = rotY;
@@ -493,11 +520,13 @@ export function createCourtyard(
     bar.rotation.z = Math.PI / 2;
     bar.position.set(0, 4.15, 0.14);
     const bMat = new THREE.MeshStandardMaterial({
-      color: col,
+      color: side === 'w' ? 0x2563eb : 0xb91c1c,
       roughness: 0.85,
       metalness: 0.05,
       side: THREE.DoubleSide,
     });
+    if (side === 'w') bannerMatsW.push(bMat);
+    else bannerMatsB.push(bMat);
     const cloth = new THREE.Mesh(bannerGeo, bMat);
     cloth.position.set(0, 2.55, 0.16);
     cloth.castShadow = true;
@@ -507,7 +536,6 @@ export function createCourtyard(
     disposables.push(bMat);
   });
 
-  // Distant rolling dark ground skirt beyond walls
   const hillGeo = new THREE.RingGeometry(22.5, 56, 36);
   const hillMat = new THREE.MeshStandardMaterial({ color: 0x332829, roughness: 0.96, metalness: 0 });
   const hills = new THREE.Mesh(hillGeo, hillMat);
@@ -515,7 +543,6 @@ export function createCourtyard(
   hills.position.y = -0.02;
   group.add(hills);
 
-  // Subtle decorative stone pillars flanking the board corners
   const pillarGeo = new THREE.CylinderGeometry(0.32, 0.42, 1.6, 8);
   const capGeo = new THREE.BoxGeometry(0.84, 0.2, 0.84);
   for (let i = 0; i < 4; i++) {
@@ -532,12 +559,49 @@ export function createCourtyard(
 
   disposables.push(wallMat, roofMat, wallSegGeo, merlonGeo, bannerGeo, hillGeo, hillMat, pillarGeo, capGeo);
 
+  const applyTheme = (board: BoardTheme, arena: ArenaTheme, ring: RingPalette) => {
+    // Board materials
+    lightMat.color.setHex(board.lightTint);
+    lightMat.roughness = board.lightRoughness;
+    darkMat.color.setHex(board.darkTint);
+    darkMat.roughness = board.darkRoughness;
+    trimMat.color.setHex(board.borderColor);
+    lowerStepMat.color.setHex(board.borderColor);
+    goldTrimMat.color.setHex(board.trimGoldColor);
+    groundMat.color.setHex(board.groundTint);
+    hillMat.color.setHex(board.hillColor);
+
+    // Arena sky & walls
+    skyMat.uniforms.uTopColor.value.setHex(arena.skyTop);
+    skyMat.uniforms.uMidColor.value.setHex(arena.skyMid);
+    skyMat.uniforms.uHorizonColor.value.setHex(arena.skyHorizon);
+    skyMat.uniforms.uCloudColor.value.set(arena.skyCloud[0], arena.skyCloud[1], arena.skyCloud[2]);
+    skyMat.uniforms.uSunColor.value.set(arena.skySun[0], arena.skySun[1], arena.skySun[2]);
+    wallMat.color.setHex(arena.wallTint);
+    roofMat.color.setHex(arena.roofColor);
+
+    // Torches
+    for (const t of torches) {
+      t.light.color.setHex(arena.torchColor);
+      t.intensityScale = arena.torchIntensityScale;
+      (t.halo.material as THREE.SpriteMaterial).color.setHex(arena.torchColor);
+    }
+
+    // Heraldic banners match custom team palette
+    for (const m of bannerMatsW) m.color.setHex(ring.w.bannerHex);
+    for (const m of bannerMatsB) m.color.setHex(ring.b.bannerHex);
+  };
+
+  const setKothMarkersVisible = (visible: boolean) => {
+    for (const m of kothMarkers) m.visible = visible;
+  };
+
   const update = (elapsed: number, _dt: number) => {
     for (const t of torches) {
       const flick =
         Math.sin(elapsed * 9.2 + t.phase) * 0.14 +
         Math.sin(elapsed * 21.7 + t.phase * 1.7) * 0.08;
-      t.light.intensity = t.baseIntensity * (1 + flick);
+      t.light.intensity = t.baseIntensity * t.intensityScale * (1 + flick);
       const sy = 0.94 + Math.sin(elapsed * 13.5 + t.phase) * 0.18;
       const sx = 0.92 + Math.cos(elapsed * 11.3 + t.phase) * 0.1;
       t.flame.scale.set(sx, sy, sx);
@@ -555,8 +619,11 @@ export function createCourtyard(
     squareMeshes,
     squareMap,
     highlightOverlays,
+    kothMarkers,
     torches,
     banners,
+    applyTheme,
+    setKothMarkersVisible,
     update,
     dispose: () => {
       disposables.forEach((d) => d.dispose());

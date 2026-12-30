@@ -3,13 +3,19 @@ import { GLTFLoader, type GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { clone as cloneSkeleton } from 'three/addons/utils/SkeletonUtils.js';
 import {
   ANIMATION_CANDIDATES,
-  MODEL_CONFIG,
   getUniqueModelUrls,
   type AnimationRole,
   type AttackStyle,
 } from '../game/modelConfig';
-import type { PieceColor, PieceType } from '../game/types';
 import {
+  DEFAULT_CUSTOMIZATION,
+  getRingPalette,
+  resolvePieceSpec,
+} from '../game/themes';
+import type { CustomizationSettings, PieceColor, PieceType } from '../game/types';
+import { buildKnightMount, type KnightMountRig } from './proceduralMount';
+import {
+  buildDamaPieceMesh,
   buildFloatingIconSprite,
   buildGoldCrown,
   buildProceduralShield,
@@ -29,9 +35,12 @@ export interface PieceInstance {
   type: PieceType;
   square: string;
   attackStyle: AttackStyle;
+  isDamaPiece: boolean;
+  isDamaKing: boolean;
   root: THREE.Group;
   modelRoot: THREE.Object3D;
-  mixer: THREE.AnimationMixer;
+  mount: KnightMountRig | null;
+  mixer: THREE.AnimationMixer | null;
   actions: Partial<Record<AnimationRole, THREE.AnimationAction>>;
   currentAction: THREE.AnimationAction | null;
   iconSprite: THREE.Sprite;
@@ -124,13 +133,16 @@ export class ModelLibrary {
               );
               return;
             }
-            reject(new Error(`Failed to load 3D model "${name}" (${url}): ${err instanceof Error ? err.message : 'Network error'}`));
+            reject(
+              new Error(
+                `Failed to load 3D model "${name}" (${url}): ${err instanceof Error ? err.message : 'Network error'}`,
+              ),
+            );
           },
         );
       });
     };
 
-    // Load with concurrency of 3 so mobile browsers never choke
     const queue = [...urls];
     const workers = Array.from({ length: 3 }, async () => {
       while (queue.length > 0) {
@@ -147,7 +159,6 @@ export class ModelLibrary {
       const exact = entry.clipByName.get(name);
       if (exact) return exact;
     }
-    // Case-insensitive fallback match at runtime
     const lowerCandidates = candidates.map((c) => c.toLowerCase());
     for (const name of entry.availableClipNames) {
       const ln = name.toLowerCase();
@@ -161,13 +172,90 @@ export class ModelLibrary {
     return null;
   }
 
+  createDamaPiece(
+    color: PieceColor,
+    isKing: boolean,
+    square: string,
+    showIcon: boolean,
+    customization: CustomizationSettings = DEFAULT_CUSTOMIZATION,
+  ): PieceInstance {
+    // 3D animated character fighters for Filipino Dama (default!)
+    if (customization.damaPieceStyle === 'characters') {
+      const charType: PieceType = isKing ? 'k' : 'p';
+      const piece = this.createPiece(color, charType, square, showIcon && isKing, customization);
+      piece.isDamaPiece = true;
+      piece.isDamaKing = isKing;
+      piece.root.name = `DamaChar_${color}_${isKing ? 'K' : 'P'}_${piece.id}`;
+      // Slightly bolder presence for unpromoted Dama fighters; extra presence + crown for Flying Kings
+      if (!isKing) {
+        piece.modelRoot.scale.multiplyScalar(1.08);
+      } else {
+        piece.modelRoot.scale.multiplyScalar(1.04);
+      }
+      return piece;
+    }
+
+    const palette = getRingPalette(customization.ringPaletteId)[color];
+    const root = new THREE.Group();
+    root.name = `Dama_${color}_${isKing ? 'K' : 'P'}_${this.instanceCounter}`;
+
+    const contactShadow = new THREE.Mesh(
+      this.contactShadowGeo,
+      this.contactShadowMat ??
+        new THREE.MeshBasicMaterial({ color: 0x000000, transparent: true, opacity: 0.35, depthWrite: false }),
+    );
+    contactShadow.rotation.x = -Math.PI / 2;
+    contactShadow.position.y = 0.014;
+    contactShadow.scale.setScalar(1.08);
+    root.add(contactShadow);
+
+    const { group, materials } = buildDamaPieceMesh(color, isKing, palette);
+    root.add(group);
+
+    const baseEmissive = new Map<THREE.MeshStandardMaterial, { hex: number; intensity: number }>();
+    for (const m of materials) {
+      baseEmissive.set(m, { hex: m.emissive.getHex(), intensity: m.emissiveIntensity });
+    }
+
+    const iconSprite = buildFloatingIconSprite(color, isKing ? 'k' : 'p', isKing ? '♔' : '●', palette);
+    iconSprite.position.y = isKing ? 1.05 : 0.6;
+    iconSprite.visible = showIcon && isKing;
+    root.add(iconSprite);
+
+    return {
+      id: `d_${this.instanceCounter++}`,
+      color,
+      type: isKing ? 'k' : 'p',
+      square,
+      attackStyle: 'melee',
+      isDamaPiece: true,
+      isDamaKing: isKing,
+      root,
+      modelRoot: group,
+      mount: null,
+      mixer: null,
+      actions: {},
+      currentAction: null,
+      iconSprite,
+      contactShadow,
+      materials,
+      baseEmissive,
+      dispose: () => {
+        materials.forEach((m) => m.dispose());
+        (iconSprite.material as THREE.Material).dispose();
+      },
+    };
+  }
+
   createPiece(
     color: PieceColor,
     type: PieceType,
     square: string,
     showIcon: boolean,
+    customization: CustomizationSettings = DEFAULT_CUSTOMIZATION,
   ): PieceInstance {
-    const spec = MODEL_CONFIG[color][type];
+    const spec = resolvePieceSpec(color, type, customization.armyPresetId);
+    const palette = getRingPalette(customization.ringPaletteId)[color];
     const entry = this.cache.get(spec.url);
     if (!entry) {
       throw new Error(`Model not loaded for ${color}_${type}: ${spec.url}`);
@@ -176,7 +264,7 @@ export class ModelLibrary {
     const root = new THREE.Group();
     root.name = `Piece_${color}_${type}_${this.instanceCounter}`;
 
-    // Soft grounded contact shadow disc
+    // Soft grounded contact shadow disc (slightly larger for mounted Knights)
     const contactShadow = new THREE.Mesh(
       this.contactShadowGeo,
       this.contactShadowMat ??
@@ -184,16 +272,36 @@ export class ModelLibrary {
     );
     contactShadow.rotation.x = -Math.PI / 2;
     contactShadow.position.y = 0.014;
+    if (type === 'n') contactShadow.scale.setScalar(1.22);
     root.add(contactShadow);
 
     // Team-colored base ring plinth
-    const baseRing = buildTeamBaseRing(color, type);
+    const baseRing = buildTeamBaseRing(color, type, palette);
     root.add(baseRing);
+
+    // Build Warhorse or Skeletal Steed mount for every Knight!
+    let mount: KnightMountRig | null = null;
+    if (type === 'n') {
+      const mountVariant =
+        customization.knightMountStyle === 'auto'
+          ? spec.url.includes('Skeleton')
+            ? 'skeletal'
+            : 'warhorse'
+          : customization.knightMountStyle;
+      mount = buildKnightMount(mountVariant, palette.ringHex);
+      mount.group.position.y = 0.04;
+      mount.group.scale.setScalar(0.95);
+      root.add(mount.group);
+    }
 
     // Clone rigged skeleton character using SkeletonUtils.clone
     const cloned = cloneSkeleton(entry.gltf.scene);
-    cloned.scale.setScalar(spec.scale);
-    cloned.position.y = 0.05;
+    const riderScale = mount ? spec.scale * 0.8 : spec.scale;
+    cloned.scale.setScalar(riderScale);
+    cloned.position.y = mount ? mount.seatY * 0.95 + 0.01 : 0.05;
+    if (mount) {
+      cloned.position.z = -0.02;
+    }
 
     // Filter weapon meshes on Adventurers & clone materials for independent fade/flash
     const showSet = new Set(spec.showWeaponMeshes);
@@ -256,10 +364,12 @@ export class ModelLibrary {
 
     root.add(cloned);
 
-    // Measure exact visual height of the cloned piece so crowns & floating icons never clip helmets/hats
+    // Measure exact visual height of the entire piece (including horse mount for Knights!)
     root.updateMatrixWorld(true);
     const bounds = new THREE.Box3().setFromObject(cloned);
-    const topLocalY = Number.isFinite(bounds.max.y) ? bounds.max.y : spec.scale * 2.8;
+    const topLocalY = Number.isFinite(bounds.max.y)
+      ? bounds.max.y
+      : (mount ? 1.55 : spec.scale * 2.8);
 
     // Attach ornate gold crown for King and Queen perched cleanly above helmet/hat
     if (spec.hasCrown) {
@@ -270,8 +380,8 @@ export class ModelLibrary {
     }
 
     // Floating piece medallion sprite
-    const iconSprite = buildFloatingIconSprite(color, type, spec.iconGlyph);
-    iconSprite.position.y = topLocalY + (spec.hasCrown ? 0.48 : 0.32);
+    const iconSprite = buildFloatingIconSprite(color, type, spec.iconGlyph, palette);
+    iconSprite.position.y = topLocalY + (spec.hasCrown ? 0.48 : 0.34);
     iconSprite.visible = showIcon;
     root.add(iconSprite);
 
@@ -302,14 +412,17 @@ export class ModelLibrary {
       idleAction.time = Math.random() * idleAction.getClip().duration;
     }
 
-    const piece: PieceInstance = {
+    return {
       id: `p_${this.instanceCounter++}`,
       color,
       type,
       square,
       attackStyle: spec.attackStyle,
+      isDamaPiece: false,
+      isDamaKing: false,
       root,
       modelRoot: cloned,
+      mount,
       mixer,
       actions,
       currentAction: idleAction ?? null,
@@ -320,14 +433,20 @@ export class ModelLibrary {
       dispose: () => {
         mixer.stopAllAction();
         mixer.uncacheRoot(cloned);
+        mount?.dispose();
         materials.forEach((m) => m.dispose());
         (iconSprite.material as THREE.Material).dispose();
       },
     };
-    return piece;
   }
 
-  playRole(piece: PieceInstance, role: AnimationRole, fadeDuration = 0.16, speed = 1): THREE.AnimationAction | null {
+  playRole(
+    piece: PieceInstance,
+    role: AnimationRole,
+    fadeDuration = 0.16,
+    speed = 1,
+  ): THREE.AnimationAction | null {
+    if (!piece.mixer) return null;
     const next = piece.actions[role] ?? piece.actions.idle ?? null;
     if (!next) return null;
     if (piece.currentAction === next && (role === 'idle' || role === 'walk')) {

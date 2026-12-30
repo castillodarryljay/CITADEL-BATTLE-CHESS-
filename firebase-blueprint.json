@@ -1,0 +1,85 @@
+{
+  "entities": {
+    "Room": {
+      "title": "Online Match Room",
+      "description": "Shared real-time match document for Citadel Battle Chess and Filipino Dama.",
+      "type": "object",
+      "properties": {
+        "roomCode": { "type": "string", "pattern": "^[A-Z0-9]{6}$", "minLength": 6, "maxLength": 6 },
+        "hostUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "hostName": { "type": "string", "minLength": 1, "maxLength": 24 },
+        "guestUid": { "type": "string", "maxLength": 128 },
+        "guestName": { "type": "string", "maxLength": 24 },
+        "whiteUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "blackUid": { "type": "string", "maxLength": 128 },
+        "gameVariant": {
+          "type": "string",
+          "enum": ["standard", "chess960", "koth", "three_check", "dama"]
+        },
+        "status": { "type": "string", "enum": ["waiting", "active", "ended"] },
+        "stateStr": { "type": "string", "minLength": 1, "maxLength": 256 },
+        "turn": { "type": "string", "enum": ["w", "b"] },
+        "timeControlSeconds": { "type": "number", "minimum": 0, "maximum": 900 },
+        "whiteClockMs": { "type": "number", "minimum": 0, "maximum": 900000 },
+        "blackClockMs": { "type": "number", "minimum": 0, "maximum": 900000 },
+        "whiteChecks": { "type": "number", "minimum": 0, "maximum": 3 },
+        "blackChecks": { "type": "number", "minimum": 0, "maximum": 3 },
+        "moveCount": { "type": "number", "minimum": 0, "maximum": 1000 },
+        "lastFrom": { "type": "string", "maxLength": 8 },
+        "lastTo": { "type": "string", "maxLength": 8 },
+        "lastSan": { "type": "string", "maxLength": 40 },
+        "lastPiece": { "type": "string", "maxLength": 4 },
+        "lastCaptured": { "type": "string", "maxLength": 4 },
+        "lastCapturedSquare": { "type": "string", "maxLength": 40 },
+        "lastFlags": { "type": "string", "maxLength": 8 },
+        "lastPromotion": { "type": "string", "maxLength": 4 },
+        "winner": { "type": "string", "enum": ["", "w", "b", "draw"] },
+        "endReason": { "type": "string", "maxLength": 32 },
+        "drawOfferFrom": { "type": "string", "enum": ["", "w", "b"] },
+        "rematchVotes": {
+          "type": "array",
+          "maxItems": 2,
+          "items": { "type": "string", "maxLength": 128 }
+        },
+        "lastEmoteFrom": { "type": "string", "maxLength": 128 },
+        "lastEmoteId": { "type": "string", "maxLength": 24 },
+        "lastEmoteNonce": { "type": "number", "minimum": 0 },
+        "createdAt": { "type": "timestamp" },
+        "updatedAt": { "type": "timestamp" },
+        "lastTurnAt": { "type": "timestamp" }
+      },
+      "required": [
+        "roomCode",
+        "hostUid",
+        "hostName",
+        "guestUid",
+        "guestName",
+        "whiteUid",
+        "blackUid",
+        "gameVariant",
+        "status",
+        "stateStr",
+        "turn",
+        "timeControlSeconds",
+        "whiteClockMs",
+        "blackClockMs",
+        "whiteChecks",
+        "blackChecks",
+        "moveCount",
+        "winner",
+        "endReason",
+        "drawOfferFrom",
+        "rematchVotes",
+        "createdAt",
+        "updatedAt",
+        "lastTurnAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/rooms/{roomCode}": {
+      "schema": { "$ref": "#/entities/Room" },
+      "description": "Online PvP match rooms indexed by 6-character uppercase room code. Waiting rooms are queryable for Quick Match; active/ended rooms are restricted to their two participants."
+    }
+  }
+}

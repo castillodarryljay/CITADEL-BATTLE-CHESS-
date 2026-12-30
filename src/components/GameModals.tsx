@@ -1,4 +1,4 @@
-import { Crown, RotateCcw, Swords, X } from 'lucide-react';
+import { Crown, Palette, RotateCcw, Swords, X } from 'lucide-react';
 import type {
   GameMode,
   GameOutcome,
@@ -56,10 +56,12 @@ export function PromotionModal({
 export function SettingsModal({
   settings,
   onChange,
+  onOpenCustomize,
   onClose,
 }: {
   settings: GameSettings;
   onChange: (next: GameSettings) => void;
+  onOpenCustomize?: () => void;
   onClose: () => void;
 }) {
   const qualities: GraphicsQuality[] = ['low', 'medium', 'high'];
@@ -92,7 +94,7 @@ export function SettingsModal({
         <div className="space-y-2.5">
           {[
             { key: 'battlesEnabled' as const, label: 'Capture Battle Cutscenes' },
-            { key: 'autoFlipCamera' as const, label: 'Flip Camera to Turn (2P)' },
+            { key: 'autoFlipCamera' as const, label: 'Flip Camera to Turn (2P Local)' },
             { key: 'showFloatingIcons' as const, label: 'Floating Piece Icons' },
             { key: 'muted' as const, label: 'Mute Sound Effects' },
           ].map((item) => (
@@ -144,6 +146,19 @@ export function SettingsModal({
         </div>
 
         <div className="pt-2.5 border-t border-amber-500/20 space-y-2">
+          {onOpenCustomize && (
+            <button
+              type="button"
+              onClick={() => {
+                onClose();
+                onOpenCustomize();
+              }}
+              className="btn-secondary-iron w-full rounded-lg py-2 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              <Palette className="w-3.5 h-3.5 text-amber-400" />
+              Customize Board, Sky &amp; Armies
+            </button>
+          )}
           <PWAInstallButton variant="settings" />
           <p className="text-[11px] text-stone-400 leading-snug text-center">
             Once loaded online once, 3D armies cache locally so 2P Local &amp; vs AI work offline.
@@ -160,6 +175,8 @@ export function GameOverModal({
   playerColor,
   moveCount,
   rematchVotes,
+  whiteLabel = 'Adventurers',
+  blackLabel = 'Skeletons',
   onRestart,
   onRematch,
   onTitle,
@@ -169,6 +186,8 @@ export function GameOverModal({
   playerColor: PieceColor;
   moveCount: number;
   rematchVotes: PieceColor[];
+  whiteLabel?: string;
+  blackLabel?: string;
   onRestart: () => void;
   onRematch: () => void;
   onTitle: () => void;
@@ -183,6 +202,10 @@ export function GameOverModal({
     resign: 'Resignation',
     agreement: 'Draw by Agreement',
     disconnect: 'Opponent Forfeited',
+    'king-of-hill': 'King Reached the Hill!',
+    'three-check': 'Three Checks Delivered!',
+    'dama-capture': 'All Opponent Pieces Captured!',
+    'dama-blocked': 'No Legal Moves Left!',
   };
 
   const title =
@@ -192,9 +215,13 @@ export function GameOverModal({
         ? outcome.winner === playerColor
           ? 'Victory'
           : 'Defeat'
-        : outcome.winner === 'w'
-          ? 'Adventurers Win'
-          : 'Skeletons Win';
+        : mode === 'ai'
+          ? outcome.winner === 'w'
+            ? 'Victory!'
+            : 'AI Wins'
+          : outcome.winner === 'w'
+            ? `${whiteLabel} Win`
+            : `${blackLabel} Win`;
 
   const alreadyVoted = rematchVotes.includes(playerColor);
 

@@ -1,9 +1,26 @@
 export type PieceColor = 'w' | 'b';
 export type PieceType = 'p' | 'n' | 'b' | 'r' | 'q' | 'k';
 export type GameMode = 'local' | 'ai' | 'online';
+export type GameVariant = 'standard' | 'chess960' | 'koth' | 'three_check' | 'dama';
 export type AIDifficulty = 'easy' | 'medium' | 'hard';
 export type GraphicsQuality = 'low' | 'medium' | 'high';
-export type TimeControlSeconds = 0 | 300 | 600 | 900;
+export type TimeControlSeconds = 0 | 180 | 300 | 600 | 900;
+
+export type BoardThemeId = 'stone' | 'marble' | 'emerald' | 'obsidian' | 'narra';
+export type ArenaThemeId = 'sunset' | 'moonlit' | 'emerald' | 'volcanic' | 'celestial';
+export type ArmyPresetId = 'classic' | 'swapped' | 'knights' | 'arcane' | 'raiders';
+export type RingPaletteId = 'cobalt_crimson' | 'gold_violet' | 'jade_amber' | 'cyan_rose' | 'ivory_ebony';
+export type KnightMountStyle = 'auto' | 'warhorse' | 'skeletal';
+export type DamaPieceStyle = 'characters' | 'discs';
+
+export interface CustomizationSettings {
+  boardThemeId: BoardThemeId;
+  arenaThemeId: ArenaThemeId;
+  armyPresetId: ArmyPresetId;
+  ringPaletteId: RingPaletteId;
+  knightMountStyle: KnightMountStyle;
+  damaPieceStyle: DamaPieceStyle;
+}
 
 export interface GameSettings {
   battlesEnabled: boolean;
@@ -28,12 +45,16 @@ export interface MoveEventPayload {
   isEnPassant?: boolean;
   fenAfter: string;
   moveNumber: number;
+  isDamaMove?: boolean;
+  isDamaPromotion?: boolean;
 }
 
 export interface PieceOnSquare {
   square: string;
   type: PieceType;
   color: PieceColor;
+  isDamaPiece?: boolean;
+  isDamaKing?: boolean;
 }
 
 export interface GameOutcome {
@@ -47,7 +68,11 @@ export interface GameOutcome {
     | 'timeout'
     | 'resign'
     | 'agreement'
-    | 'disconnect';
+    | 'disconnect'
+    | 'king-of-hill'
+    | 'three-check'
+    | 'dama-capture'
+    | 'dama-blocked';
 }
 
 export interface PresetEmote {
@@ -69,6 +94,44 @@ export interface OnlinePlayerInfo {
   color: PieceColor;
   connected: boolean;
   disconnectedAt: number | null;
+}
+
+export interface FirebaseRoomDoc {
+  roomCode: string;
+  hostUid: string;
+  hostName: string;
+  guestUid: string;
+  guestName: string;
+  whiteUid: string;
+  blackUid: string;
+  gameVariant: GameVariant;
+  status: 'waiting' | 'active' | 'ended';
+  stateStr: string;
+  turn: PieceColor;
+  timeControlSeconds: TimeControlSeconds;
+  whiteClockMs: number;
+  blackClockMs: number;
+  whiteChecks: number;
+  blackChecks: number;
+  moveCount: number;
+  lastFrom?: string;
+  lastTo?: string;
+  lastSan?: string;
+  lastPiece?: string;
+  lastCaptured?: string;
+  lastCapturedSquare?: string;
+  lastFlags?: string;
+  lastPromotion?: string;
+  winner: '' | PieceColor | 'draw';
+  endReason: string;
+  drawOfferFrom: '' | PieceColor;
+  rematchVotes: string[];
+  lastEmoteFrom?: string;
+  lastEmoteId?: string;
+  lastEmoteNonce?: number;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+  lastTurnAt?: unknown;
 }
 
 export interface OnlineRoomSnapshot {

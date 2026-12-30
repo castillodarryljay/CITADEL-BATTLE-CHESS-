@@ -2,6 +2,17 @@ import * as THREE from 'three';
 import type { PieceType } from '../game/types';
 import { PIECE_TEAM_COLORS, type ProceduralWeaponType } from '../game/modelConfig';
 
+export interface CustomTeamColors {
+  ringHex: number;
+  ringEmissive: number;
+  accentHex: number;
+  spellHex: number;
+  plinthHex?: number;
+  badgeBg: string;
+  badgeBorder: string;
+  badgeText: string;
+}
+
 function makeBladeMat(): THREE.MeshStandardMaterial {
   return new THREE.MeshStandardMaterial({
     color: 0xb7c2cc,
@@ -37,7 +48,7 @@ function makeGoldMat(): THREE.MeshStandardMaterial {
 }
 
 /**
- * Composite multi-part ornate gold crown for Kings and Queens.
+ * Composite multi-part ornate gold crown for Kings, Queens, and Flying Dama pieces.
  */
 export function buildGoldCrown(isKing: boolean): THREE.Group {
   const crown = new THREE.Group();
@@ -176,9 +187,9 @@ export function buildProceduralWeapon(type: ProceduralWeaponType): THREE.Group {
       new THREE.MeshStandardMaterial({
         color: 0xd946ef,
         emissive: 0x9333ea,
-        emissiveIntensity: 0.95,
+        emissiveIntensity: 0.72,
         metalness: 0.18,
-        roughness: 0.18,
+        roughness: 0.2,
       }),
     );
     orb.position.y = 1.74;
@@ -224,18 +235,33 @@ export function buildProceduralShield(): THREE.Group {
   return g;
 }
 
-export function buildTeamBaseRing(color: 'w' | 'b', pieceType: PieceType): THREE.Group {
+export function buildTeamBaseRing(
+  color: 'w' | 'b',
+  pieceType: PieceType,
+  overrideColors?: CustomTeamColors,
+): THREE.Group {
   const group = new THREE.Group();
-  const team = PIECE_TEAM_COLORS[color];
-  const radiusScale = pieceType === 'k' ? 0.44 : pieceType === 'q' ? 0.42 : pieceType === 'p' ? 0.32 : 0.37;
+  const team = overrideColors ?? PIECE_TEAM_COLORS[color];
+  const radiusScale =
+    pieceType === 'k'
+      ? 0.44
+      : pieceType === 'q'
+        ? 0.42
+        : pieceType === 'n'
+          ? 0.46
+          : pieceType === 'p'
+            ? 0.32
+            : 0.37;
+
+  const plinthHex = overrideColors?.plinthHex ?? (color === 'w' ? 0x24344c : 0x2d1619);
 
   // Beveled stone plinth disc under the character
   const plinth = new THREE.Mesh(
     new THREE.CylinderGeometry(radiusScale, radiusScale * 1.08, 0.055, 24),
     new THREE.MeshStandardMaterial({
-      color: color === 'w' ? 0x24344c : 0x2d1619,
+      color: plinthHex,
       metalness: 0.38,
-      roughness: 0.5,
+      roughness: 0.52,
     }),
   );
   plinth.position.y = 0.0275;
@@ -243,15 +269,15 @@ export function buildTeamBaseRing(color: 'w' | 'b', pieceType: PieceType): THREE
   plinth.castShadow = true;
   group.add(plinth);
 
-  // Glowing team-colored rim ring
+  // Team-colored rim ring (kept restrained so zero bloom washout)
   const ring = new THREE.Mesh(
     new THREE.TorusGeometry(radiusScale * 1.01, 0.028, 8, 28),
     new THREE.MeshStandardMaterial({
       color: team.ringHex,
       emissive: team.ringEmissive,
-      emissiveIntensity: 0.34,
+      emissiveIntensity: 0.32,
       metalness: 0.55,
-      roughness: 0.32,
+      roughness: 0.34,
     }),
   );
   ring.rotation.x = Math.PI / 2;
@@ -272,6 +298,78 @@ export function buildTeamBaseRing(color: 'w' | 'b', pieceType: PieceType): THREE
   return group;
 }
 
+/**
+ * Builds a carved 3D Filipino Dama checker piece (stacked double disc + gold crown when promoted).
+ */
+export function buildDamaPieceMesh(
+  color: 'w' | 'b',
+  isKing: boolean,
+  overrideColors?: CustomTeamColors,
+): { group: THREE.Group; materials: THREE.MeshStandardMaterial[] } {
+  const group = new THREE.Group();
+  const team = overrideColors ?? PIECE_TEAM_COLORS[color];
+  const materials: THREE.MeshStandardMaterial[] = [];
+
+  const bodyMat = new THREE.MeshStandardMaterial({
+    color: color === 'w' ? 0xd8cab2 : 0x2c221e,
+    roughness: 0.42,
+    metalness: 0.1,
+    envMapIntensity: 0.25,
+  });
+  const rimMat = new THREE.MeshStandardMaterial({
+    color: team.ringHex,
+    emissive: team.ringEmissive,
+    emissiveIntensity: 0.26,
+    roughness: 0.32,
+    metalness: 0.52,
+  });
+  const goldMat = makeGoldMat();
+  materials.push(bodyMat, rimMat, goldMat);
+
+  const buildDisc = (y: number, scale: number) => {
+    const disc = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.42 * scale, 0.45 * scale, 0.18, 28),
+      bodyMat,
+    );
+    disc.position.y = y;
+    disc.castShadow = true;
+    disc.receiveShadow = true;
+    group.add(disc);
+
+    const ridge = new THREE.Mesh(
+      new THREE.TorusGeometry(0.36 * scale, 0.026, 8, 28),
+      rimMat,
+    );
+    ridge.rotation.x = Math.PI / 2;
+    ridge.position.y = y + 0.088;
+    group.add(ridge);
+
+    const outer = new THREE.Mesh(
+      new THREE.TorusGeometry(0.435 * scale, 0.02, 8, 28),
+      goldMat,
+    );
+    outer.rotation.x = Math.PI / 2;
+    outer.position.y = y - 0.06;
+    group.add(outer);
+  };
+
+  buildDisc(0.09, 1.0);
+  if (isKing) {
+    buildDisc(0.28, 0.94);
+    const crown = buildGoldCrown(true);
+    crown.position.set(0, 0.38, 0);
+    crown.scale.setScalar(0.54);
+    group.add(crown);
+  } else {
+    // Carved medallion crest on top
+    const crest = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.2, 0.03, 12), goldMat);
+    crest.position.y = 0.185;
+    group.add(crest);
+  }
+
+  return { group, materials };
+}
+
 const iconCache = new Map<string, THREE.CanvasTexture>();
 
 function drawVectorChessSymbol(ctx: CanvasRenderingContext2D, type: PieceType, cx: number, cy: number, fill: string) {
@@ -284,7 +382,6 @@ function drawVectorChessSymbol(ctx: CanvasRenderingContext2D, type: PieceType, c
   ctx.beginPath();
 
   if (type === 'p') {
-    // Pawn silhouette
     ctx.arc(0, -16, 11, 0, Math.PI * 2);
     ctx.fill();
     ctx.stroke();
@@ -297,7 +394,6 @@ function drawVectorChessSymbol(ctx: CanvasRenderingContext2D, type: PieceType, c
     ctx.fill();
     ctx.stroke();
   } else if (type === 'r') {
-    // Castle Rook crenellations
     ctx.moveTo(-20, 22);
     ctx.lineTo(-15, -6);
     ctx.lineTo(-20, -10);
@@ -318,7 +414,6 @@ function drawVectorChessSymbol(ctx: CanvasRenderingContext2D, type: PieceType, c
     ctx.fill();
     ctx.stroke();
   } else if (type === 'n') {
-    // Knight horse head silhouette
     ctx.moveTo(-18, 22);
     ctx.lineTo(-14, 0);
     ctx.lineTo(-19, -8);
@@ -334,7 +429,6 @@ function drawVectorChessSymbol(ctx: CanvasRenderingContext2D, type: PieceType, c
     ctx.fill();
     ctx.stroke();
   } else if (type === 'b') {
-    // Bishop mitre silhouette
     ctx.arc(0, -24, 5, 0, Math.PI * 2);
     ctx.fill();
     ctx.beginPath();
@@ -347,7 +441,6 @@ function drawVectorChessSymbol(ctx: CanvasRenderingContext2D, type: PieceType, c
     ctx.fill();
     ctx.stroke();
   } else if (type === 'q') {
-    // Queen 5-point crown silhouette
     ctx.moveTo(-22, 18);
     ctx.lineTo(-26, -12);
     ctx.lineTo(-12, 0);
@@ -360,7 +453,6 @@ function drawVectorChessSymbol(ctx: CanvasRenderingContext2D, type: PieceType, c
     ctx.stroke();
     ctx.fillRect(-20, 18, 40, 7);
   } else {
-    // King cross + broad crown
     ctx.fillRect(-4.5, -28, 9, 20);
     ctx.fillRect(-11, -22, 22, 7.5);
     ctx.beginPath();
@@ -379,8 +471,14 @@ function drawVectorChessSymbol(ctx: CanvasRenderingContext2D, type: PieceType, c
   ctx.restore();
 }
 
-export function buildFloatingIconSprite(color: 'w' | 'b', pieceType: PieceType, _glyph: string): THREE.Sprite {
-  const key = `${color}_${pieceType}_v2`;
+export function buildFloatingIconSprite(
+  color: 'w' | 'b',
+  pieceType: PieceType,
+  _glyph: string,
+  overrideColors?: CustomTeamColors,
+): THREE.Sprite {
+  const team = overrideColors ?? PIECE_TEAM_COLORS[color];
+  const key = `${color}_${pieceType}_${team.badgeBg}_${team.badgeBorder}`;
   let tex = iconCache.get(key);
   if (!tex) {
     const size = 128;
@@ -388,10 +486,8 @@ export function buildFloatingIconSprite(color: 'w' | 'b', pieceType: PieceType, 
     canvas.width = size;
     canvas.height = size;
     const ctx = canvas.getContext('2d')!;
-    const team = PIECE_TEAM_COLORS[color];
     const isRoyal = pieceType === 'k' || pieceType === 'q';
 
-    // Crisp medallion with drop ring
     ctx.beginPath();
     ctx.arc(size / 2, size / 2, 52, 0, Math.PI * 2);
     ctx.fillStyle = team.badgeBg;

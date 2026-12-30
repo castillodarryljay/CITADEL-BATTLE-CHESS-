@@ -1,0 +1,278 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default deny for everything outside explicitly matched collections
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function isRoomParticipant(data) {
+      return isSignedIn() && (
+        request.auth.uid == data.hostUid ||
+        (data.guestUid != '' && request.auth.uid == data.guestUid)
+      );
+    }
+
+    function isValidVariant(v) {
+      return v in ['standard', 'chess960', 'koth', 'three_check', 'dama'];
+    }
+
+    function isValidTimeControl(t) {
+      return t in [0, 180, 300, 600, 900];
+    }
+
+    function isValidRoomShape(data, roomCode) {
+      return roomCode.matches('^[A-Z0-9]{6}$')
+        && data.roomCode == roomCode
+        && data.hostUid is string && data.hostUid.size() > 0 && data.hostUid.size() <= 128
+        && data.hostName is string && data.hostName.size() > 0 && data.hostName.size() <= 24
+        && data.guestUid is string && data.guestUid.size() <= 128
+        && data.guestName is string && data.guestName.size() <= 24
+        && data.whiteUid is string && data.whiteUid.size() > 0 && data.whiteUid.size() <= 128
+        && data.blackUid is string && data.blackUid.size() <= 128
+        && isValidVariant(data.gameVariant)
+        && data.status in ['waiting', 'active', 'ended']
+        && data.stateStr is string && data.stateStr.size() > 0 && data.stateStr.size() <= 256
+        && data.turn in ['w', 'b']
+        && isValidTimeControl(data.timeControlSeconds)
+        && data.whiteClockMs is number && data.whiteClockMs >= 0 && data.whiteClockMs <= 900000
+        && data.blackClockMs is number && data.blackClockMs >= 0 && data.blackClockMs <= 900000
+        && data.whiteChecks is number && data.whiteChecks >= 0 && data.whiteChecks <= 3
+        && data.blackChecks is number && data.blackChecks >= 0 && data.blackChecks <= 3
+        && data.moveCount is number && data.moveCount >= 0 && data.moveCount <= 1000
+        && data.winner in ['', 'w', 'b', 'draw']
+        && data.endReason is string && data.endReason.size() <= 32
+        && data.drawOfferFrom in ['', 'w', 'b']
+        && data.rematchVotes is list && data.rematchVotes.size() <= 2
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && data.lastTurnAt is timestamp
+        && (!('lastFrom' in data) || (data.lastFrom is string && data.lastFrom.size() <= 8))
+        && (!('lastTo' in data) || (data.lastTo is string && data.lastTo.size() <= 8))
+        && (!('lastSan' in data) || (data.lastSan is string && data.lastSan.size() <= 40))
+        && (!('lastPiece' in data) || (data.lastPiece is string && data.lastPiece.size() <= 4))
+        && (!('lastCaptured' in data) || (data.lastCaptured is string && data.lastCaptured.size() <= 4))
+        && (!('lastCapturedSquare' in data) || (data.lastCapturedSquare is string && data.lastCapturedSquare.size() <= 40))
+        && (!('lastFlags' in data) || (data.lastFlags is string && data.lastFlags.size() <= 8))
+        && (!('lastPromotion' in data) || (data.lastPromotion is string && data.lastPromotion.size() <= 4))
+        && (!('lastEmoteFrom' in data) || (data.lastEmoteFrom is string && data.lastEmoteFrom.size() <= 128))
+        && (!('lastEmoteId' in data) || (data.lastEmoteId is string && data.lastEmoteId.size() <= 24))
+        && (!('lastEmoteNonce' in data) || (data.lastEmoteNonce is number && data.lastEmoteNonce >= 0));
+    }
+
+    function isImmutablePreserved() {
+      return incoming().roomCode == existing().roomCode
+        && incoming().hostUid == existing().hostUid
+        && incoming().gameVariant == existing().gameVariant
+        && incoming().timeControlSeconds == existing().timeControlSeconds
+        && incoming().createdAt == existing().createdAt;
+    }
+
+    function isCurrentTurnOwner() {
+      return (existing().turn == 'w' && request.auth.uid == existing().whiteUid)
+        || (existing().turn == 'b' && request.auth.uid == existing().blackUid);
+    }
+
+    function mySideColor() {
+      return request.auth.uid == existing().whiteUid ? 'w' : 'b';
+    }
+
+    function isJoinAction() {
+      let changed = incoming().diff(existing()).affectedKeys();
+      return isSignedIn()
+        && existing().status == 'waiting'
+        && existing().guestUid == ''
+        && request.auth.uid != existing().hostUid
+        && incoming().status == 'active'
+        && incoming().guestUid == request.auth.uid
+        && incoming().blackUid == request.auth.uid
+        && incoming().whiteUid == existing().hostUid
+        && incoming().guestName.size() > 0 && incoming().guestName.size() <= 24
+        && incoming().updatedAt == request.time
+        && incoming().lastTurnAt == request.time
+        && changed.hasOnly(['guestUid', 'guestName', 'blackUid', 'status', 'updatedAt', 'lastTurnAt']);
+    }
+
+    function isMoveAction() {
+      let changed = incoming().diff(existing()).affectedKeys();
+      return isRoomParticipant(existing())
+        && existing().status == 'active'
+        && isCurrentTurnOwner()
+        && incoming().moveCount == existing().moveCount + 1
+        && incoming().drawOfferFrom == ''
+        && incoming().updatedAt == request.time
+        && incoming().lastTurnAt == request.time
+        && (
+          (incoming().status == 'active' && incoming().winner == '' && incoming().endReason == '')
+          || (incoming().status == 'ended' && incoming().winner in ['w', 'b', 'draw'] && incoming().endReason.size() > 0)
+        )
+        && changed.hasOnly([
+          'stateStr', 'turn', 'whiteClockMs', 'blackClockMs',
+          'whiteChecks', 'blackChecks', 'moveCount',
+          'lastFrom', 'lastTo', 'lastSan', 'lastPiece',
+          'lastCaptured', 'lastCapturedSquare', 'lastFlags', 'lastPromotion',
+          'status', 'winner', 'endReason', 'drawOfferFrom',
+          'updatedAt', 'lastTurnAt'
+        ]);
+    }
+
+    function isDrawOfferAction() {
+      let changed = incoming().diff(existing()).affectedKeys();
+      return isRoomParticipant(existing())
+        && existing().status == 'active'
+        && existing().drawOfferFrom == ''
+        && incoming().drawOfferFrom == mySideColor()
+        && incoming().updatedAt == request.time
+        && changed.hasOnly(['drawOfferFrom', 'updatedAt']);
+    }
+
+    function isDrawRespondAction() {
+      let changed = incoming().diff(existing()).affectedKeys();
+      return isRoomParticipant(existing())
+        && existing().status == 'active'
+        && existing().drawOfferFrom != ''
+        && existing().drawOfferFrom != mySideColor()
+        && incoming().drawOfferFrom == ''
+        && incoming().updatedAt == request.time
+        && (
+          (incoming().status == 'active' && incoming().winner == '' && changed.hasOnly(['drawOfferFrom', 'updatedAt']))
+          || (incoming().status == 'ended' && incoming().winner == 'draw' && incoming().endReason == 'agreement'
+              && changed.hasOnly(['drawOfferFrom', 'status', 'winner', 'endReason', 'updatedAt']))
+        );
+    }
+
+    function isResignAction() {
+      let changed = incoming().diff(existing()).affectedKeys();
+      let winnerColor = mySideColor() == 'w' ? 'b' : 'w';
+      return isRoomParticipant(existing())
+        && existing().status == 'active'
+        && incoming().status == 'ended'
+        && incoming().winner == winnerColor
+        && incoming().endReason == 'resign'
+        && incoming().drawOfferFrom == ''
+        && incoming().updatedAt == request.time
+        && changed.hasOnly(['status', 'winner', 'endReason', 'drawOfferFrom', 'updatedAt']);
+    }
+
+    function isTimeoutAction() {
+      let changed = incoming().diff(existing()).affectedKeys();
+      let winnerColor = existing().turn == 'w' ? 'b' : 'w';
+      return isRoomParticipant(existing())
+        && existing().status == 'active'
+        && existing().timeControlSeconds > 0
+        && incoming().status == 'ended'
+        && incoming().winner == winnerColor
+        && incoming().endReason == 'timeout'
+        && incoming().updatedAt == request.time
+        && changed.hasOnly(['status', 'winner', 'endReason', 'whiteClockMs', 'blackClockMs', 'updatedAt']);
+    }
+
+    function isEmoteAction() {
+      let changed = incoming().diff(existing()).affectedKeys();
+      return isRoomParticipant(existing())
+        && existing().status in ['active', 'ended']
+        && incoming().lastEmoteFrom == request.auth.uid
+        && incoming().lastEmoteId in ['salute', 'nice', 'oops', 'hurry', 'gg']
+        && incoming().updatedAt == request.time
+        && changed.hasOnly(['lastEmoteFrom', 'lastEmoteId', 'lastEmoteNonce', 'updatedAt']);
+    }
+
+    function isRematchAction() {
+      let changed = incoming().diff(existing()).affectedKeys();
+      return isRoomParticipant(existing())
+        && existing().status == 'ended'
+        && existing().guestUid != ''
+        && incoming().updatedAt == request.time
+        && (
+          // First player requests rematch
+          (existing().rematchVotes.size() == 0
+            && incoming().rematchVotes.size() == 1
+            && request.auth.uid in incoming().rematchVotes
+            && changed.hasOnly(['rematchVotes', 'updatedAt']))
+          // Second player accepts -> swap sides & reset board
+          || (existing().rematchVotes.size() == 1
+            && !(request.auth.uid in existing().rematchVotes)
+            && incoming().rematchVotes.size() == 0
+            && incoming().status == 'active'
+            && incoming().whiteUid == existing().blackUid
+            && incoming().blackUid == existing().whiteUid
+            && incoming().moveCount == 0
+            && incoming().turn == 'w'
+            && incoming().winner == ''
+            && incoming().endReason == ''
+            && incoming().drawOfferFrom == ''
+            && incoming().whiteChecks == 0
+            && incoming().blackChecks == 0
+            && incoming().whiteClockMs == existing().timeControlSeconds * 1000
+            && incoming().blackClockMs == existing().timeControlSeconds * 1000
+            && incoming().lastTurnAt == request.time
+            && changed.hasOnly([
+              'rematchVotes', 'status', 'whiteUid', 'blackUid', 'stateStr', 'turn',
+              'whiteClockMs', 'blackClockMs', 'whiteChecks', 'blackChecks', 'moveCount',
+              'lastFrom', 'lastTo', 'lastSan', 'lastPiece', 'lastCaptured', 'lastCapturedSquare',
+              'lastFlags', 'lastPromotion', 'winner', 'endReason', 'drawOfferFrom',
+              'updatedAt', 'lastTurnAt'
+            ]))
+        );
+    }
+
+    match /rooms/{roomCode} {
+      // Allow single-doc fetch by room code for verified signed-in users so friends can inspect & join
+      allow get: if isSignedIn();
+      // Only waiting rooms may be listed/queried (for Quick Match) — prevents enumerating active/ended rooms
+      allow list: if isSignedIn() && resource.data.status == 'waiting';
+
+      allow create: if isSignedIn()
+        && incoming().hostUid == request.auth.uid
+        && incoming().whiteUid == request.auth.uid
+        && incoming().guestUid == ''
+        && incoming().guestName == ''
+        && incoming().blackUid == ''
+        && incoming().status == 'waiting'
+        && incoming().moveCount == 0
+        && incoming().turn == 'w'
+        && incoming().winner == ''
+        && incoming().endReason == ''
+        && incoming().drawOfferFrom == ''
+        && incoming().whiteChecks == 0
+        && incoming().blackChecks == 0
+        && incoming().rematchVotes.size() == 0
+        && incoming().whiteClockMs == incoming().timeControlSeconds * 1000
+        && incoming().blackClockMs == incoming().timeControlSeconds * 1000
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && incoming().lastTurnAt == request.time
+        && isValidRoomShape(incoming(), roomCode);
+
+      allow update: if isImmutablePreserved()
+        && isValidRoomShape(incoming(), roomCode)
+        && (
+          isJoinAction()
+          || isMoveAction()
+          || isDrawOfferAction()
+          || isDrawRespondAction()
+          || isResignAction()
+          || isTimeoutAction()
+          || isEmoteAction()
+          || isRematchAction()
+        );
+
+      allow delete: if isSignedIn()
+        && existing().hostUid == request.auth.uid
+        && existing().status == 'waiting';
+    }
+  }
+}

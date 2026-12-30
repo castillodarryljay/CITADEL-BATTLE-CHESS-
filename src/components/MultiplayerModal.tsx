@@ -1,18 +1,34 @@
 import { useState } from 'react';
-import { Check, Copy, Link2, ShieldCheck, Smartphone, Swords, Users, X } from 'lucide-react';
-import type { TimeControlSeconds } from '../game/types';
+import {
+  Check,
+  Copy,
+  Link2,
+  LogIn,
+  LogOut,
+  ShieldCheck,
+  Smartphone,
+  Swords,
+  Users,
+  X,
+} from 'lucide-react';
+import { VARIANT_LIST } from '../game/chessVariants';
+import type { GameVariant, TimeControlSeconds } from '../game/types';
 
 interface MultiplayerModalProps {
   nickname: string;
   onNicknameChange: (name: string) => void;
+  gameVariant: GameVariant;
+  onGameVariantChange: (v: GameVariant) => void;
   timeControl: TimeControlSeconds;
   onTimeControlChange: (tc: TimeControlSeconds) => void;
-  connected: boolean;
-  onlineUnavailable: boolean;
+  userEmail: string | null;
+  authBusy: boolean;
+  onSignIn: () => void;
+  onSignOut: () => void;
   waitingRoomCode: string | null;
   quickMatchSearching: boolean;
+  busy: boolean;
   error: string | null;
-  onRetryConnect: () => void;
   onCreateRoom: () => void;
   onJoinRoom: (code: string) => void;
   onQuickMatch: () => void;
@@ -22,6 +38,7 @@ interface MultiplayerModalProps {
 }
 
 const TIME_OPTIONS: Array<{ value: TimeControlSeconds; label: string }> = [
+  { value: 180, label: '3m Blitz' },
   { value: 300, label: '5 min' },
   { value: 600, label: '10 min' },
   { value: 900, label: '15 min' },
@@ -31,14 +48,18 @@ const TIME_OPTIONS: Array<{ value: TimeControlSeconds; label: string }> = [
 export function MultiplayerModal({
   nickname,
   onNicknameChange,
+  gameVariant,
+  onGameVariantChange,
   timeControl,
   onTimeControlChange,
-  connected,
-  onlineUnavailable,
+  userEmail,
+  authBusy,
+  onSignIn,
+  onSignOut,
   waitingRoomCode,
   quickMatchSearching,
+  busy,
   error,
-  onRetryConnect,
   onCreateRoom,
   onJoinRoom,
   onQuickMatch,
@@ -63,6 +84,8 @@ export function MultiplayerModal({
       // clipboard blocked fallback
     }
   };
+
+  const isSignedIn = Boolean(userEmail);
 
   return (
     <div
@@ -90,7 +113,6 @@ export function MultiplayerModal({
           </button>
         </div>
 
-        {/* Mode tabs */}
         <div className="grid grid-cols-2 gap-1.5 mb-4 p-1 rounded-lg bg-stone-950/80 border border-amber-500/20">
           <button
             type="button"
@@ -116,26 +138,26 @@ export function MultiplayerModal({
         {tab === 'setup' ? (
           <div className="space-y-3 text-xs text-stone-300 leading-relaxed">
             <p className="text-amber-200 font-semibold">
-              How two different phones connect:
+              How two phones connect online (Vercel Ready!):
             </p>
             <ol className="list-decimal list-inside space-y-2">
               <li>
-                <strong className="text-stone-100">Publish the app</strong> so both phones get a shared public HTTPS URL (instead of localhost).
+                Online PvP runs directly on <strong className="text-stone-100">Firebase Firestore</strong> — no separate Node WebSocket server is needed on Vercel!
               </li>
               <li>
-                Open that published link on <strong className="text-stone-100">Phone 1</strong>, tap Online PvP, choose a timer, and press <strong className="text-stone-100">Create Room</strong>.
+                Open your published HTTPS link on <strong className="text-stone-100">Phone 1</strong> and <strong className="text-stone-100">Phone 2</strong>, then tap <strong className="text-stone-100">Sign in with Google</strong>.
               </li>
               <li>
-                Send the <strong className="text-stone-100">6-character room code</strong> or tap <strong className="text-stone-100">Copy Invite Link</strong> and send it to <strong className="text-stone-100">Phone 2</strong>.
+                Phone 1 picks a game mode (Classic, Filipino Dama, Chess960, KOTH, or 3-Check), selects a timer, and taps <strong className="text-stone-100">Create Room</strong>.
               </li>
               <li>
-                Phone 2 opens the invite link (or types the code) to join automatically. Each phone faces its own army, and the server keeps clocks &amp; validates every move.
+                Share the <strong className="text-stone-100">6-character room code</strong> or tap <strong className="text-stone-100">Copy Invite Link</strong>. Phone 2 opens it to join automatically!
               </li>
             </ol>
             <div className="p-3 rounded-lg bg-stone-950/75 border border-amber-500/20 flex items-start gap-2">
               <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
               <span>
-                <strong className="text-stone-100">Deploying on Vercel?</strong> Vercel serves the frontend &amp; offline PWA cleanly, while persistent WebSockets require a Node host (Render, Railway, Fly.io, or Cloud Run) running <code className="text-amber-200">npm start</code>. Set <code className="text-amber-200">VITE_WS_URL</code> in Vercel to <code className="text-amber-200">wss://your-server/ws</code>.
+                <strong className="text-stone-100">Vercel tip:</strong> In Firebase Console → Authentication → Settings → Authorized domains, add your <code className="text-amber-200">*.vercel.app</code> domain so Google Sign-In works smoothly after deployment.
               </span>
             </div>
           </div>
@@ -182,7 +204,8 @@ export function MultiplayerModal({
               Searching for Opponent...
             </h3>
             <p className="text-xs text-stone-400">
-              Time control: {timeControl === 0 ? 'Unlimited' : `${timeControl / 60} min`}
+              Mode: {VARIANT_LIST.find((v) => v.id === gameVariant)?.name} ·{' '}
+              {timeControl === 0 ? 'Unlimited' : `${timeControl / 60} min`}
             </p>
             <button
               type="button"
@@ -193,27 +216,39 @@ export function MultiplayerModal({
             </button>
           </div>
         ) : (
-          <div className="space-y-4">
-            {!connected && onlineUnavailable ? (
-              <div className="text-xs px-3 py-2.5 rounded-lg bg-amber-950/70 border border-amber-500/40 text-amber-100 space-y-2">
-                <p>
-                  {typeof navigator !== 'undefined' && !navigator.onLine
-                    ? 'You are offline. Reconnect to play online PvP — 2P Local and vs AI work offline right now.'
-                    : 'Match server unreachable. If hosted on Vercel, configure VITE_WS_URL to point at the Node WebSocket server (npm start). Local 2P & vs AI work without it.'}
+          <div className="space-y-3.5">
+            {/* Firebase Google Auth Card */}
+            {!isSignedIn ? (
+              <div className="p-3 rounded-lg bg-stone-950/85 border border-amber-500/35 text-center space-y-2.5">
+                <p className="text-xs text-stone-300">
+                  Sign in with Google to host or join live online matches. Local 2P &amp; vs AI work offline with no sign-in!
                 </p>
                 <button
                   type="button"
-                  onClick={onRetryConnect}
-                  className="btn-secondary-iron rounded px-2.5 py-1 text-[11px] font-semibold cursor-pointer"
+                  disabled={authBusy}
+                  onClick={onSignIn}
+                  className="btn-primary-gold w-full rounded-lg py-2 text-sm font-bold inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
                 >
-                  Retry Connection
+                  <LogIn className="w-4 h-4" />
+                  {authBusy ? 'Signing in...' : 'Sign in with Google'}
                 </button>
               </div>
-            ) : !connected ? (
-              <div className="text-xs px-3 py-2 rounded-lg bg-amber-950/70 border border-amber-500/35 text-amber-200">
-                Connecting to match server...
+            ) : (
+              <div className="flex items-center justify-between px-3 py-2 rounded-lg bg-emerald-950/50 border border-emerald-500/30 text-xs">
+                <span className="text-emerald-100 truncate pr-2">
+                  Signed in as <strong className="text-white">{userEmail}</strong>
+                </span>
+                <button
+                  type="button"
+                  onClick={onSignOut}
+                  className="text-stone-300 hover:text-white inline-flex items-center gap-1 shrink-0 cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  Sign out
+                </button>
               </div>
-            ) : null}
+            )}
+
             {error && (
               <div className="text-xs px-3 py-2 rounded-lg bg-red-950/80 border border-red-500/45 text-red-200" role="alert">
                 {error}
@@ -227,7 +262,7 @@ export function MultiplayerModal({
               <input
                 id="pvp-nickname"
                 type="text"
-                maxLength={20}
+                maxLength={24}
                 value={nickname}
                 onChange={(e) => onNicknameChange(e.target.value)}
                 placeholder="Enter your nickname"
@@ -237,15 +272,37 @@ export function MultiplayerModal({
 
             <div>
               <span className="block text-[11px] uppercase tracking-wider text-stone-400 mb-1.5">
+                Game Mode
+              </span>
+              <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5">
+                {VARIANT_LIST.map((v) => (
+                  <button
+                    key={v.id}
+                    type="button"
+                    onClick={() => onGameVariantChange(v.id)}
+                    className={`rounded-lg py-1.5 px-1 text-[11px] font-semibold cursor-pointer border truncate ${
+                      gameVariant === v.id
+                        ? 'bg-amber-600/95 border-amber-300 text-stone-950'
+                        : 'bg-stone-900/90 border-stone-700 text-stone-300 hover:border-amber-500/50'
+                    }`}
+                  >
+                    {v.shortName}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div>
+              <span className="block text-[11px] uppercase tracking-wider text-stone-400 mb-1.5">
                 Match Timer
               </span>
-              <div className="grid grid-cols-4 gap-1.5">
+              <div className="grid grid-cols-3 sm:grid-cols-5 gap-1.5">
                 {TIME_OPTIONS.map((opt) => (
                   <button
                     key={opt.value}
                     type="button"
                     onClick={() => onTimeControlChange(opt.value)}
-                    className={`rounded-lg py-2 text-xs font-semibold cursor-pointer border ${
+                    className={`rounded-lg py-1.5 px-1 text-[11px] font-semibold cursor-pointer border ${
                       timeControl === opt.value
                         ? 'bg-amber-600/95 border-amber-300 text-stone-950'
                         : 'bg-stone-900/90 border-stone-700 text-stone-300 hover:border-amber-500/50'
@@ -260,17 +317,17 @@ export function MultiplayerModal({
             <div className="grid grid-cols-2 gap-2.5 pt-1">
               <button
                 type="button"
-                disabled={!connected}
+                disabled={!isSignedIn || busy}
                 onClick={onCreateRoom}
-                className="btn-primary-gold rounded-lg py-2.5 text-sm font-bold cursor-pointer disabled:opacity-50"
+                className="btn-primary-gold rounded-lg py-2.5 text-sm font-bold cursor-pointer disabled:opacity-45"
               >
-                Create Room
+                {busy ? 'Creating...' : 'Create Room'}
               </button>
               <button
                 type="button"
-                disabled={!connected}
+                disabled={!isSignedIn || busy}
                 onClick={onQuickMatch}
-                className="btn-secondary-iron rounded-lg py-2.5 text-sm font-semibold cursor-pointer disabled:opacity-50"
+                className="btn-secondary-iron rounded-lg py-2.5 text-sm font-semibold cursor-pointer disabled:opacity-45"
               >
                 Quick Match
               </button>
@@ -298,7 +355,7 @@ export function MultiplayerModal({
                 />
                 <button
                   type="submit"
-                  disabled={!connected || joinCode.length !== 6}
+                  disabled={!isSignedIn || busy || joinCode.length !== 6}
                   className="btn-secondary-iron rounded-lg px-4 py-2 text-sm font-semibold cursor-pointer disabled:opacity-40"
                 >
                   Join
