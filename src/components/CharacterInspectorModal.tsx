@@ -17,6 +17,7 @@ import { ANIMATION_CANDIDATES, type AnimationRole } from '../game/modelConfig';
 import { getArmyPreset, getRingPalette } from '../game/themes';
 import type { ArmyPresetId, CustomizationSettings, PieceColor, PieceType, RingPaletteId } from '../game/types';
 import { CharacterPreviewStage, type PreviewUnitKind } from '../scene/CharacterPreviewStage';
+import { sharedModelLibrary } from '../scene/modelLoader';
 
 interface CharacterInspectorModalProps {
   customization: CustomizationSettings;
@@ -81,6 +82,8 @@ export function CharacterInspectorModal({ customization, onClose }: CharacterIns
   const [playing, setPlaying] = useState(true);
   const [speed, setSpeed] = useState(1);
   const [autoRotate, setAutoRotate] = useState(true);
+  const [isLoading, setIsLoading] = useState(true);
+  const [loadProgress, setLoadProgress] = useState(0);
 
   const currentRosterItem = ROSTER_LIST.find((r) => r.id === selectedRosterId) ?? ROSTER_LIST[0];
 
@@ -104,16 +107,31 @@ export function CharacterInspectorModal({ customization, onClose }: CharacterIns
     [customization],
   );
 
-  // Mount 360 stage ONCE
+  // Mount 360 stage and ensure models are preloaded
   useEffect(() => {
+    let active = true;
     const el = mountRef.current;
     if (!el) return;
-    const stage = new CharacterPreviewStage(el, customization);
-    stageRef.current = stage;
-    updateStageCharacter(currentRosterItem, activeSide, armyPresetId, ringPaletteId);
+
+    sharedModelLibrary
+      .preloadAll((info) => {
+        if (active) setLoadProgress(info.percent);
+      })
+      .then(() => {
+        if (!active || !mountRef.current) return;
+        const stage = new CharacterPreviewStage(mountRef.current, customization);
+        stageRef.current = stage;
+        updateStageCharacter(currentRosterItem, activeSide, armyPresetId, ringPaletteId);
+        setIsLoading(false);
+      })
+      .catch((err) => {
+        console.error('Failed to load 3D models for inspector:', err);
+        if (active) setIsLoading(false);
+      });
 
     return () => {
-      stage.dispose();
+      active = false;
+      stageRef.current?.dispose();
       stageRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -241,7 +259,18 @@ export function CharacterInspectorModal({ customization, onClose }: CharacterIns
             </div>
 
             {/* Canvas Mount */}
-            <div ref={mountRef} className="flex-1 w-full h-full min-h-[320px] cursor-grab active:cursor-grabbing" />
+            <div className="flex-1 w-full h-full min-h-[320px] relative">
+              <div ref={mountRef} className="w-full h-full cursor-grab active:cursor-grabbing" />
+              {isLoading && (
+                <div className="absolute inset-0 bg-stone-950/90 flex flex-col items-center justify-center gap-3 z-20">
+                  <div className="w-8 h-8 border-2 border-amber-500 border-t-transparent rounded-full animate-spin" />
+                  <div className="font-display text-sm font-bold text-amber-200 tracking-wider">
+                    Loading 3D Character Models ({loadProgress}%)
+                  </div>
+                  <div className="text-xs text-stone-400">Preparing turntable stage...</div>
+                </div>
+              )}
+            </div>
 
             {/* Bottom Playback & Speed Bar */}
             <div className="panel-stone-subtle px-4 py-2.5 border-t border-amber-500/20 flex flex-wrap items-center justify-between gap-3">
