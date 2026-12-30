@@ -159,25 +159,26 @@ export function CharacterInspectorModal({ customization, onClose }: CharacterIns
 
   const armyPreset = getArmyPreset(armyPresetId);
   const ringPalette = getRingPalette(ringPaletteId);
+  const [activeTab, setActiveTab] = useState<'preview' | 'roster' | 'animations'>('preview');
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6"
-      style={{ background: 'rgba(12, 8, 7, 0.85)' }}
+      className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-6"
+      style={{ background: 'rgba(12, 8, 7, 0.88)' }}
       role="dialog"
       aria-modal="true"
       aria-label="360 Character Inspector"
     >
-      <div className="panel-stone rounded-2xl w-full max-w-5xl max-h-[92dvh] flex flex-col shadow-2xl overflow-hidden text-stone-100">
+      <div className="panel-stone rounded-2xl w-full max-w-5xl h-[94dvh] sm:max-h-[92dvh] flex flex-col shadow-2xl overflow-hidden text-stone-100">
         {/* Header */}
-        <div className="flex items-center justify-between px-5 py-3.5 border-b border-amber-500/20 bg-stone-950/80">
+        <div className="flex items-center justify-between px-4 sm:px-5 py-3 border-b border-amber-500/20 bg-stone-950/90 shrink-0">
           <div className="flex items-center gap-2.5">
             <Eye className="w-5 h-5 text-amber-400" />
             <div>
-              <h2 className="font-display text-base sm:text-lg font-bold tracking-wide text-amber-100">
+              <h2 className="font-display text-sm sm:text-lg font-bold tracking-wide text-amber-100">
                 360° Character &amp; Animation Inspector
               </h2>
-              <p className="text-[11px] text-stone-400">
+              <p className="text-[10px] sm:text-[11px] text-stone-400 hidden sm:block">
                 Inspect 3D combat animations, gear, steed mounts, and team colorways in full 360 degrees.
               </p>
             </div>
@@ -192,10 +193,51 @@ export function CharacterInspectorModal({ customization, onClose }: CharacterIns
           </button>
         </div>
 
-        {/* Main Content Grid */}
+        {/* Mobile Tab Bar (Visible on mobile/portrait, hidden on lg desktop) */}
+        <div className="grid grid-cols-3 lg:hidden bg-stone-900/90 border-b border-amber-500/20 text-xs font-semibold shrink-0">
+          <button
+            type="button"
+            onClick={() => setActiveTab('roster')}
+            className={`py-2 text-center border-b-2 transition-colors ${
+              activeTab === 'roster'
+                ? 'border-amber-400 text-amber-200 bg-amber-500/10'
+                : 'border-transparent text-stone-400'
+            }`}
+          >
+            Combatants
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('preview')}
+            className={`py-2 text-center border-b-2 transition-colors ${
+              activeTab === 'preview'
+                ? 'border-amber-400 text-amber-200 bg-amber-500/10'
+                : 'border-transparent text-stone-400'
+            }`}
+          >
+            3D Turntable
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('animations')}
+            className={`py-2 text-center border-b-2 transition-colors ${
+              activeTab === 'animations'
+                ? 'border-amber-400 text-amber-200 bg-amber-500/10'
+                : 'border-transparent text-stone-400'
+            }`}
+          >
+            Animations &amp; Gear
+          </button>
+        </div>
+
+        {/* Main Content Grid (Responsive: tabs on mobile, 3-column grid on desktop) */}
         <div className="grid grid-cols-1 lg:grid-cols-[280px_1fr_300px] flex-1 overflow-hidden">
-          {/* Left Column: Roster Selection */}
-          <div className="border-r border-amber-500/20 p-3.5 bg-stone-950/40 overflow-y-auto history-scroll space-y-3">
+          {/* Left Column: Roster Selection (Visible on desktop OR when mobile activeTab === 'roster') */}
+          <div
+            className={`border-r border-amber-500/20 p-3.5 bg-stone-950/40 overflow-y-auto history-scroll space-y-3 ${
+              activeTab === 'roster' ? 'flex flex-col' : 'hidden lg:flex lg:flex-col'
+            }`}
+          >
             <div className="text-[11px] uppercase tracking-wider text-amber-200/90 font-semibold">
               Select Combatant
             </div>
@@ -206,7 +248,10 @@ export function CharacterInspectorModal({ customization, onClose }: CharacterIns
                   <button
                     key={item.id}
                     type="button"
-                    onClick={() => handleSelectRoster(item)}
+                    onClick={() => {
+                      handleSelectRoster(item);
+                      if (window.innerWidth < 1024) setActiveTab('preview');
+                    }}
                     className={`w-full text-left px-3 py-2 rounded-lg border text-xs font-semibold cursor-pointer transition-all flex items-center justify-between ${
                       active
                         ? 'bg-amber-600/95 border-amber-300 text-stone-950 shadow-[0_0_12px_rgba(245,158,11,0.28)]'
@@ -224,8 +269,12 @@ export function CharacterInspectorModal({ customization, onClose }: CharacterIns
             </div>
           </div>
 
-          {/* Center Column: 360 WebGL Turntable Canvas + Playback Bar */}
-          <div className="flex flex-col relative bg-stone-950/90 overflow-hidden">
+          {/* Center Column: 360 WebGL Turntable Canvas + Playback Bar (Visible on desktop OR when mobile activeTab === 'preview') */}
+          <div
+            className={`flex-col relative bg-stone-950/90 overflow-hidden ${
+              activeTab === 'preview' ? 'flex flex-1' : 'hidden lg:flex'
+            }`}
+          >
             <div className="absolute top-3 left-3 z-10 flex items-center gap-2">
               <span className="panel-stone px-3 py-1 rounded-md font-display text-xs font-bold text-amber-200 uppercase tracking-wider">
                 {unitLabel}
@@ -313,7 +362,11 @@ export function CharacterInspectorModal({ customization, onClose }: CharacterIns
           </div>
 
           {/* Right Column: Animation Clips & Customization Options */}
-          <div className="border-l border-amber-500/20 p-4 bg-stone-950/40 overflow-y-auto history-scroll space-y-4">
+          <div
+            className={`border-l border-amber-500/20 p-4 bg-stone-950/40 overflow-y-auto history-scroll space-y-4 ${
+              activeTab === 'animations' ? 'flex flex-col' : 'hidden lg:block'
+            }`}
+          >
             {/* Animation Roles */}
             <div className="space-y-2">
               <div className="text-[11px] uppercase tracking-wider text-amber-200/90 font-semibold flex items-center gap-1.5">
