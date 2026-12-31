@@ -194,39 +194,42 @@ export function CharacterInspectorModal({ customization, onClose }: CharacterIns
         </div>
 
         {/* Mobile Tab Bar (Visible on mobile/portrait, hidden on lg desktop) */}
-        <div className="grid grid-cols-3 lg:hidden bg-stone-900/90 border-b border-amber-500/20 text-xs font-semibold shrink-0">
+        <div className="grid grid-cols-3 lg:hidden bg-stone-900/95 border-b border-amber-500/20 text-xs font-semibold shrink-0">
           <button
             type="button"
             onClick={() => setActiveTab('roster')}
-            className={`py-2 text-center border-b-2 transition-colors ${
+            className={`py-2 px-1 text-center border-b-2 transition-colors flex items-center justify-center gap-1.5 ${
               activeTab === 'roster'
-                ? 'border-amber-400 text-amber-200 bg-amber-500/10'
+                ? 'border-amber-400 text-amber-200 bg-amber-500/10 font-bold'
                 : 'border-transparent text-stone-400'
             }`}
           >
-            Combatants
+            <Shield className="w-3.5 h-3.5 text-amber-400" />
+            <span>Combatants</span>
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('preview')}
-            className={`py-2 text-center border-b-2 transition-colors ${
+            className={`py-2 px-1 text-center border-b-2 transition-colors flex items-center justify-center gap-1.5 ${
               activeTab === 'preview'
-                ? 'border-amber-400 text-amber-200 bg-amber-500/10'
+                ? 'border-amber-400 text-amber-200 bg-amber-500/10 font-bold'
                 : 'border-transparent text-stone-400'
             }`}
           >
-            3D Turntable
+            <Eye className="w-3.5 h-3.5 text-amber-400" />
+            <span>Turntable</span>
           </button>
           <button
             type="button"
             onClick={() => setActiveTab('animations')}
-            className={`py-2 text-center border-b-2 transition-colors ${
+            className={`py-2 px-1 text-center border-b-2 transition-colors flex items-center justify-center gap-1.5 ${
               activeTab === 'animations'
-                ? 'border-amber-400 text-amber-200 bg-amber-500/10'
+                ? 'border-amber-400 text-amber-200 bg-amber-500/10 font-bold'
                 : 'border-transparent text-stone-400'
             }`}
           >
-            Animations &amp; Gear
+            <Sword className="w-3.5 h-3.5 text-amber-400" />
+            <span>Actions</span>
           </button>
         </div>
 

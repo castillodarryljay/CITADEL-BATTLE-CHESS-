@@ -66,7 +66,7 @@ export function usePWAInstall() {
   }, [deferredPrompt]);
 
   return {
-    canInstall: !isInstalled && (Boolean(deferredPrompt) || isIOS),
+    canInstall: !isInstalled,
     hasNativePrompt: Boolean(deferredPrompt),
     isInstalled,
     isIOS,
