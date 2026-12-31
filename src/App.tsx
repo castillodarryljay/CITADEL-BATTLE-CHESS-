@@ -56,6 +56,7 @@ import {
   deleteWaitingRoom,
   findOrCreateQuickMatch,
   getInitialStateStrForVariant,
+  getUserProfile,
   joinOnlineRoom,
   offerRoomDraw,
   requestRoomRematch,
@@ -64,6 +65,7 @@ import {
   sendRoomEmote,
   subscribeToRoom,
   timestampToMs,
+  verifyAndSaveUsername,
 } from './game/firebaseRoomService';
 import { DEFAULT_CUSTOMIZATION, getArmyPreset, getRingPalette } from './game/themes';
 import {
@@ -292,10 +294,15 @@ export default function App() {
   // Firebase Auth listener & startup connectivity check
   useEffect(() => {
     void testConnection();
-    const unsub = onAuthStateChanged(auth, (user) => {
+    const unsub = onAuthStateChanged(auth, async (user) => {
       setAuthUser(user);
-      if (user?.displayName) {
-        setNickname((prev) => (prev === 'Commander' ? user.displayName!.slice(0, 20) : prev));
+      if (user) {
+        const savedName = await getUserProfile(user.uid);
+        if (savedName) {
+          setNickname(savedName);
+        } else if (user.displayName) {
+          setNickname((prev) => (prev === 'Commander' ? user.displayName!.slice(0, 20) : prev));
+        }
       }
       if (user && pendingRoomJoinRef.current) {
         const code = pendingRoomJoinRef.current;
@@ -606,6 +613,20 @@ export default function App() {
     detachRoom(true);
     setOnlineRoom(null);
     await signOut(auth);
+  };
+
+  const handleSaveUsername = async () => {
+    setOnlineError(null);
+    setOnlineBusy(true);
+    try {
+      const savedName = await verifyAndSaveUsername(nickname);
+      setNickname(savedName);
+      flashNotice(`Username updated to "${savedName}"!`);
+    } catch (err) {
+      setOnlineError(err instanceof Error ? err.message : 'Could not save username.');
+    } finally {
+      setOnlineBusy(false);
+    }
   };
 
   const handleCreateOnlineRoom = async () => {
@@ -1839,6 +1860,7 @@ export default function App() {
           authBusy={authBusy}
           onSignIn={() => void handleSignIn()}
           onSignOut={() => void handleSignOut()}
+          onSaveUsername={() => void handleSaveUsername()}
           waitingRoomCode={onlineRoom?.status === 'waiting' && !quickMatchSearching ? onlineRoom.roomCode : null}
           quickMatchSearching={quickMatchSearching}
           busy={onlineBusy}

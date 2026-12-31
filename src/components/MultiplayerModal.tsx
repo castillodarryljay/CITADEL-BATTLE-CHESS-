@@ -25,6 +25,7 @@ interface MultiplayerModalProps {
   authBusy: boolean;
   onSignIn: () => void;
   onSignOut: () => void;
+  onSaveUsername?: () => void;
   waitingRoomCode: string | null;
   quickMatchSearching: boolean;
   busy: boolean;
@@ -56,7 +57,8 @@ export function MultiplayerModal({
   authBusy,
   onSignIn,
   onSignOut,
-  waitingRoomCode,
+  onSaveUsername,
+  waitingRoomCode: waitingRoomCode,
   quickMatchSearching,
   busy,
   error,
@@ -257,17 +259,32 @@ export function MultiplayerModal({
 
             <div>
               <label htmlFor="pvp-nickname" className="block text-[11px] uppercase tracking-wider text-stone-400 mb-1">
-                Commander Nickname
+                Commander Username (Unique)
               </label>
-              <input
-                id="pvp-nickname"
-                type="text"
-                maxLength={24}
-                value={nickname}
-                onChange={(e) => onNicknameChange(e.target.value)}
-                placeholder="Enter your nickname"
-                className="w-full rounded-lg bg-stone-950/90 border border-amber-500/30 px-3 py-2 text-sm text-stone-100 focus:outline-none focus:border-amber-400"
-              />
+              <div className="flex gap-2">
+                <input
+                  id="pvp-nickname"
+                  type="text"
+                  maxLength={24}
+                  value={nickname}
+                  onChange={(e) => onNicknameChange(e.target.value)}
+                  placeholder="Enter unique username"
+                  className="flex-1 rounded-lg bg-stone-950/90 border border-amber-500/30 px-3 py-2 text-sm text-stone-100 focus:outline-none focus:border-amber-400"
+                />
+                {isSignedIn && onSaveUsername && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={onSaveUsername}
+                    className="btn-secondary-iron rounded-lg px-3 py-2 text-xs font-semibold shrink-0 cursor-pointer disabled:opacity-50"
+                  >
+                    Save
+                  </button>
+                )}
+              </div>
+              <p className="text-[10px] text-stone-400 mt-1">
+                Your unique display username across online matches (no duplicate names allowed).
+              </p>
             </div>
 
             <div>

@@ -446,3 +446,70 @@ export async function requestRoomRematch(room: FirebaseRoomDoc): Promise<void> {
     handleFirestoreError(error, OperationType.UPDATE, `rooms/${room.roomCode}`);
   }
 }
+
+export async function getUserProfile(uid: string): Promise<string | null> {
+  try {
+    const ref = doc(db, 'users', uid);
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      const data = snap.data();
+      if (typeof data.username === 'string' && data.username.trim()) {
+        return data.username;
+      }
+    }
+  } catch {
+    // Ignore read error
+  }
+  return null;
+}
+
+export async function verifyAndSaveUsername(rawUsername: string): Promise<string> {
+  const user = requireSignedInUser();
+  const safeName = sanitizeNickname(rawUsername);
+  if (safeName.length < 2) {
+    throw new Error('Username must be at least 2 characters.');
+  }
+  const lowerName = safeName.toLowerCase();
+
+  const usernameRef = doc(db, 'usernames', lowerName);
+  try {
+    const existingSnap = await getDoc(usernameRef);
+    if (existingSnap.exists()) {
+      const ownerUid = existingSnap.data().uid;
+      if (ownerUid !== user.uid) {
+        throw new Error(`Username "${safeName}" is already taken by another player. Please choose a unique username.`);
+      }
+    }
+
+    const userRef = doc(db, 'users', user.uid);
+    const userSnap = await getDoc(userRef);
+    if (userSnap.exists()) {
+      const oldUsername = userSnap.data().username;
+      if (oldUsername && typeof oldUsername === 'string') {
+        const oldLower = oldUsername.toLowerCase();
+        if (oldLower !== lowerName) {
+          await deleteDoc(doc(db, 'usernames', oldLower)).catch(() => {});
+        }
+      }
+    }
+
+    await setDoc(usernameRef, { uid: user.uid, updatedAt: serverTimestamp() });
+    await setDoc(
+      userRef,
+      {
+        uid: user.uid,
+        username: safeName,
+        email: user.email ?? '',
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true },
+    );
+
+    return safeName;
+  } catch (error) {
+    if (error instanceof Error && error.message.includes('already taken')) {
+      throw error;
+    }
+    handleFirestoreError(error, OperationType.WRITE, `usernames/${lowerName}`);
+  }
+}
