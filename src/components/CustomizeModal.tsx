@@ -22,6 +22,7 @@ interface CustomizeModalProps {
   puzzlesSolved?: number;
   onChange: (next: CustomizationSettings) => void;
   onOpenInspector?: () => void;
+  onRequestReset?: () => void;
   onClose: () => void;
 }
 
@@ -42,6 +43,7 @@ export function CustomizeModal({
   puzzlesSolved = 0,
   onChange,
   onOpenInspector,
+  onRequestReset,
   onClose,
 }: CustomizeModalProps) {
   const [tab, setTab] = useState<'board' | 'arena' | 'armies'>('board');
@@ -367,7 +369,10 @@ export function CustomizeModal({
         <div className="px-4 py-3 border-t border-amber-500/20 flex items-center justify-between gap-2">
           <button
             type="button"
-            onClick={() => onChange({ ...DEFAULT_CUSTOMIZATION })}
+            onClick={() => {
+              if (onRequestReset) onRequestReset();
+              else onChange({ ...DEFAULT_CUSTOMIZATION });
+            }}
             className="btn-secondary-iron rounded-lg px-3 py-1.5 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
           >
             <RotateCcw className="w-3.5 h-3.5" />

@@ -1,4 +1,5 @@
-import { Award, Copy, Crown, Palette, Play, RotateCcw, Swords, X } from 'lucide-react';
+import { Award, Copy, Crown, FileText, History, Palette, Play, RotateCcw, Swords, X } from 'lucide-react';
+import { APP_CREATOR, APP_VERSION } from '../game/appMeta';
 import type {
   GameMode,
   GameOutcome,
@@ -7,6 +8,7 @@ import type {
   PieceColor,
   PieceType,
 } from '../game/types';
+import type { AboutLegalTab } from './AboutLegalModal';
 import { PieceGlyph } from './TitleEmblem';
 import { PWAInstallButton } from './PWAInstallButton';
 
@@ -57,11 +59,15 @@ export function SettingsModal({
   settings,
   onChange,
   onOpenCustomize,
+  onResetDefaults,
+  onOpenAboutLegal,
   onClose,
 }: {
   settings: GameSettings;
   onChange: (next: GameSettings) => void;
   onOpenCustomize?: () => void;
+  onResetDefaults?: () => void;
+  onOpenAboutLegal?: (tab: AboutLegalTab) => void;
   onClose: () => void;
 }) {
   const qualities: GraphicsQuality[] = ['low', 'medium', 'high'];
@@ -159,10 +165,59 @@ export function SettingsModal({
               Customize Board, Sky &amp; Armies
             </button>
           )}
+          {onResetDefaults && (
+            <button
+              type="button"
+              onClick={onResetDefaults}
+              className="btn-secondary-iron w-full rounded-lg py-2 text-xs font-semibold inline-flex items-center justify-center gap-1.5 text-stone-300 hover:text-amber-100 cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Reset Settings to Default
+            </button>
+          )}
           <PWAInstallButton variant="settings" />
           <p className="text-[11px] text-stone-400 leading-snug text-center">
             Once loaded online once, 3D armies cache locally so 2P Local &amp; vs AI work offline.
           </p>
+        </div>
+
+        <div className="pt-2.5 border-t border-amber-500/20 space-y-2">
+          <div className="flex items-center justify-between text-[11px] text-stone-400 px-0.5">
+            <span>
+              Version <strong className="font-mono text-amber-200">v{APP_VERSION}</strong>
+            </span>
+            <span>
+              Creator: <strong className="text-amber-300 tracking-wide">{APP_CREATOR}</strong>
+            </span>
+          </div>
+          {onOpenAboutLegal && (
+            <div className="grid grid-cols-3 gap-1.5">
+              <button
+                type="button"
+                onClick={() => onOpenAboutLegal('about')}
+                className="btn-secondary-iron rounded-lg py-1.5 px-1 text-[11px] font-semibold inline-flex items-center justify-center gap-1 cursor-pointer"
+              >
+                <Crown className="w-3 h-3 text-amber-400 shrink-0" />
+                About
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenAboutLegal('updates')}
+                className="btn-secondary-iron rounded-lg py-1.5 px-1 text-[11px] font-semibold inline-flex items-center justify-center gap-1 cursor-pointer"
+              >
+                <History className="w-3 h-3 text-emerald-400 shrink-0" />
+                Updates
+              </button>
+              <button
+                type="button"
+                onClick={() => onOpenAboutLegal('terms')}
+                className="btn-secondary-iron rounded-lg py-1.5 px-1 text-[11px] font-semibold inline-flex items-center justify-center gap-1 cursor-pointer"
+              >
+                <FileText className="w-3 h-3 text-sky-400 shrink-0" />
+                Terms
+              </button>
+            </div>
+          )}
         </div>
       </div>
     </div>

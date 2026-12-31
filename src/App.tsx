@@ -110,6 +110,7 @@ import {
   type MatchHistoryEntry,
   type UserProfileData,
 } from './game/eloRating';
+import { APP_CREATOR, APP_VERSION } from './game/appMeta';
 import { DEFAULT_CUSTOMIZATION, getArmyPreset, getRingPalette } from './game/themes';
 import {
   PRESET_EMOTES,
@@ -129,6 +130,8 @@ import {
 import { soundEngine } from './scene/audio';
 import { ChessSceneController } from './scene/ChessSceneController';
 import type { LoadProgressInfo } from './scene/modelLoader';
+import { AboutLegalModal, type AboutLegalTab } from './components/AboutLegalModal';
+import { ConfirmDialog, type ConfirmDialogProps } from './components/ConfirmDialog';
 import { CustomizeModal } from './components/CustomizeModal';
 import { CharacterInspectorModal } from './components/CharacterInspectorModal';
 import { GameOverModal, PromotionModal, SettingsModal } from './components/GameModals';
@@ -250,6 +253,8 @@ export default function App() {
   const [showProfile, setShowProfile] = useState(false);
   const [showPuzzles, setShowPuzzles] = useState(false);
   const [showRules, setShowRules] = useState(false);
+  const [aboutLegalTab, setAboutLegalTab] = useState<AboutLegalTab | null>(null);
+  const [confirmState, setConfirmState] = useState<Omit<ConfirmDialogProps, 'onCancel'> | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [hintSquares, setHintSquares] = useState<[string, string] | null>(null);
   const [premove, setPremove] = useState<{ from: string; to: string; promotion?: PieceType } | null>(null);
@@ -1701,7 +1706,7 @@ export default function App() {
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
 
-      if (screen === 'title' && !showMultiplayer && !showSettings && !showCustomize && !showPuzzles && !showRules) {
+      if (screen === 'title' && !confirmState && !aboutLegalTab && !showMultiplayer && !showSettings && !showCustomize && !showPuzzles && !showRules && !showProfile) {
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
           startLocalGame('local');
@@ -1710,11 +1715,13 @@ export default function App() {
       if (e.key === 'm' || e.key === 'M') {
         setSettings((s) => ({ ...s, muted: !s.muted }));
       }
-      if ((e.key === 'r' || e.key === 'R') && screen === 'playing') {
+      if ((e.key === 'r' || e.key === 'R') && screen === 'playing' && !confirmState) {
         controllerRef.current?.resetCamera();
       }
       if (e.key === 'Escape') {
-        if (showPuzzles) setShowPuzzles(false);
+        if (confirmState) setConfirmState(null);
+        else if (aboutLegalTab) setAboutLegalTab(null);
+        else if (showPuzzles) setShowPuzzles(false);
         else if (showRules) setShowRules(false);
         else if (showProfile) setShowProfile(false);
         else if (showCustomize) setShowCustomize(false);
@@ -1728,7 +1735,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [screen, showPuzzles, showRules, showProfile, showMultiplayer, showSettings, showCustomize, showInspector, showHistory, showEmotes, selectedSquare, startLocalGame]);
+  }, [screen, confirmState, aboutLegalTab, showPuzzles, showRules, showProfile, showMultiplayer, showSettings, showCustomize, showInspector, showHistory, showEmotes, selectedSquare, startLocalGame]);
 
   const handleUndo = () => {
     if (mode === 'online' || animating || aiThinking) return;
@@ -1809,6 +1816,25 @@ export default function App() {
     startLocalGame(mode === 'ai' ? 'ai' : 'local', aiDifficulty, true, gameVariant);
   };
 
+  const requestRestart = () => {
+    if (mode === 'online') return;
+    if (history.length > 0 && !outcome) {
+      setConfirmState({
+        title: 'Restart Match?',
+        message: 'Your current game progress and move history will be cleared and a fresh match will start.',
+        confirmLabel: 'Restart Match',
+        cancelLabel: 'Keep Playing',
+        tone: 'gold',
+        onConfirm: () => {
+          setConfirmState(null);
+          handleRestart();
+        },
+      });
+      return;
+    }
+    handleRestart();
+  };
+
   const handleReturnToTitle = () => {
     if (mode === 'online') detachRoom(true);
     clearTimeout(aiTimerRef.current);
@@ -1830,6 +1856,47 @@ export default function App() {
     setScreen('title');
     controllerRef.current?.clearTacticalMarks();
     controllerRef.current?.setTitleMode(true);
+  };
+
+  const requestExitToTitle = () => {
+    if (replayFrames) {
+      exitReplay();
+      return;
+    }
+    if (mode === 'online' && onlineRoom?.status === 'active' && !outcome) {
+      const roomSnapshot = onlineRoom;
+      const colorSnapshot = myOnlineColor;
+      setConfirmState({
+        title: 'Leave Online Match?',
+        message: 'This ranked online battle is still in progress. Leaving now will forfeit the match to your opponent.',
+        detail: 'Your Elo Battle Points will update as a resignation.',
+        confirmLabel: 'Forfeit & Exit',
+        cancelLabel: 'Stay in Match',
+        tone: 'danger',
+        onConfirm: () => {
+          setConfirmState(null);
+          void resignRoom(roomSnapshot, colorSnapshot).finally(() => {
+            handleReturnToTitle();
+          });
+        },
+      });
+      return;
+    }
+    if (history.length > 0 && !outcome) {
+      setConfirmState({
+        title: 'Exit to Title Screen?',
+        message: 'Your current match is still in progress. Exiting now will discard this game.',
+        confirmLabel: 'Exit Match',
+        cancelLabel: 'Keep Playing',
+        tone: 'danger',
+        onConfirm: () => {
+          setConfirmState(null);
+          handleReturnToTitle();
+        },
+      });
+      return;
+    }
+    handleReturnToTitle();
   };
 
   const handlePromotionSelect = (piece: PieceType) => {
@@ -2063,6 +2130,20 @@ export default function App() {
             <p className="short-hide text-[11px] tracking-wide text-stone-200/85 drop-shadow-[0_2px_6px_rgba(0,0,0,0.9)] pt-0.5 text-center">
               {VARIANT_META[gameVariant].description}
             </p>
+
+            <button
+              type="button"
+              onClick={() => setAboutLegalTab('about')}
+              className="text-[10.5px] tracking-wide text-stone-300/85 hover:text-amber-200 transition-colors cursor-pointer drop-shadow-[0_2px_6px_rgba(0,0,0,0.95)] inline-flex items-center gap-1.5"
+            >
+              <span className="font-mono text-amber-300/90">v{APP_VERSION}</span>
+              <span aria-hidden="true">·</span>
+              <span>
+                Created by <strong className="text-amber-200 font-semibold">{APP_CREATOR}</strong>
+              </span>
+              <span aria-hidden="true">·</span>
+              <span className="underline decoration-amber-400/40 underline-offset-2">Updates &amp; Terms</span>
+            </button>
           </div>
         </div>
       )}
@@ -2210,9 +2291,10 @@ export default function App() {
                   tabIndex={-1}
                   onClick={(e) => {
                     e.currentTarget.blur();
-                    handleReturnToTitle();
+                    requestExitToTitle();
                   }}
                   aria-label="Return to title screen"
+                  title="Exit to Title"
                   className="panel-stone-subtle w-8 h-8 sm:w-9 sm:h-9 rounded-lg flex items-center justify-center text-stone-200 hover:text-amber-200 cursor-pointer"
                 >
                   <Home className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
@@ -2565,7 +2647,7 @@ export default function App() {
                       </button>
                       <button
                         type="button"
-                        onClick={handleRestart}
+                        onClick={requestRestart}
                         disabled={animating}
                         className="btn-secondary-iron rounded-lg px-2.5 py-1.5 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
                       >
@@ -2595,7 +2677,22 @@ export default function App() {
                       <button
                         type="button"
                         disabled={Boolean(outcome)}
-                        onClick={() => void resignRoom(onlineRoom, myOnlineColor)}
+                        onClick={() => {
+                          const roomSnapshot = onlineRoom;
+                          const colorSnapshot = myOnlineColor;
+                          setConfirmState({
+                            title: 'Resign This Match?',
+                            message: 'Are you sure you want to resign? Your opponent will be awarded the victory.',
+                            detail: 'Your online Elo Battle Points will update immediately.',
+                            confirmLabel: 'Resign Match',
+                            cancelLabel: 'Keep Playing',
+                            tone: 'danger',
+                            onConfirm: () => {
+                              setConfirmState(null);
+                              void resignRoom(roomSnapshot, colorSnapshot);
+                            },
+                          });
+                        }}
                         className="btn-secondary-iron rounded-lg px-2.5 py-1.5 text-xs font-semibold inline-flex items-center gap-1.5 text-red-300 cursor-pointer disabled:opacity-40"
                       >
                         <Flag className="w-3.5 h-3.5" />
@@ -2620,6 +2717,21 @@ export default function App() {
           settings={settings}
           onChange={setSettings}
           onOpenCustomize={() => setShowCustomize(true)}
+          onResetDefaults={() => {
+            setConfirmState({
+              title: 'Reset Settings?',
+              message: 'Restore all gameplay, audio, camera, and graphics settings to their default values?',
+              confirmLabel: 'Reset Defaults',
+              cancelLabel: 'Cancel',
+              tone: 'gold',
+              onConfirm: () => {
+                setConfirmState(null);
+                setSettings(DEFAULT_SETTINGS);
+                flashNotice('Settings restored to default.');
+              },
+            });
+          }}
+          onOpenAboutLegal={(tab) => setAboutLegalTab(tab)}
           onClose={() => setShowSettings(false)}
         />
       )}
@@ -2631,6 +2743,20 @@ export default function App() {
           puzzlesSolved={puzzleProgress.solvedIds.length}
           onChange={setCustomization}
           onOpenInspector={() => setShowInspector(true)}
+          onRequestReset={() => {
+            setConfirmState({
+              title: 'Reset Customization?',
+              message: 'Restore the default board material, sky arena, army colors, knight mount, and Dama piece style?',
+              confirmLabel: 'Reset Style',
+              cancelLabel: 'Keep Style',
+              tone: 'gold',
+              onConfirm: () => {
+                setConfirmState(null);
+                setCustomization({ ...DEFAULT_CUSTOMIZATION });
+                flashNotice('Arena style reset to default.');
+              },
+            });
+          }}
           onClose={() => setShowCustomize(false)}
         />
       )}
@@ -2683,7 +2809,19 @@ export default function App() {
           userEmail={authUser?.email ?? null}
           authBusy={authBusy}
           onSignIn={() => void handleSignIn()}
-          onSignOut={() => void handleSignOut()}
+          onSignOut={() => {
+            setConfirmState({
+              title: 'Sign Out?',
+              message: 'You will switch back to your local guest profile. Your online rating and match history stay safely saved to your account.',
+              confirmLabel: 'Sign Out',
+              cancelLabel: 'Stay Signed In',
+              tone: 'gold',
+              onConfirm: () => {
+                setConfirmState(null);
+                void handleSignOut();
+              },
+            });
+          }}
           onSaveUsername={() => {
             void handleSaveUsername().catch(() => {
               // Error is already surfaced via onlineError in MultiplayerModal
@@ -2712,8 +2850,18 @@ export default function App() {
             setOnlineRoom(null);
           }}
           onLeaveWaitingRoom={() => {
-            detachRoom(true);
-            setOnlineRoom(null);
+            setConfirmState({
+              title: 'Cancel Private Room?',
+              message: 'Closing this room will invalidate the invite code so your friend will not be able to join.',
+              confirmLabel: 'Cancel Room',
+              cancelLabel: 'Keep Waiting',
+              tone: 'danger',
+              onConfirm: () => {
+                setConfirmState(null);
+                detachRoom(true);
+                setOnlineRoom(null);
+              },
+            });
           }}
           onClose={() => setShowMultiplayer(false)}
         />
@@ -2794,6 +2942,20 @@ export default function App() {
             if (onlineRoom) void requestRoomRematch(onlineRoom);
           }}
           onTitle={handleReturnToTitle}
+        />
+      )}
+
+      {aboutLegalTab && (
+        <AboutLegalModal
+          initialTab={aboutLegalTab}
+          onClose={() => setAboutLegalTab(null)}
+        />
+      )}
+
+      {confirmState && (
+        <ConfirmDialog
+          {...confirmState}
+          onCancel={() => setConfirmState(null)}
         />
       )}
     </div>
