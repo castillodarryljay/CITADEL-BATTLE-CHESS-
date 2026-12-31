@@ -133,6 +133,7 @@ export interface FirebaseRoomDoc {
   guestRating?: number;
   whiteRating?: number;
   blackRating?: number;
+  matchmaking?: boolean;
   createdAt?: unknown;
   updatedAt?: unknown;
   lastTurnAt?: unknown;

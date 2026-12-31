@@ -37,19 +37,26 @@
 
 @media (max-height: 520px) {
   .safe-hud {
-    padding-top: max(0.375rem, env(safe-area-inset-top));
-    padding-bottom: max(0.375rem, env(safe-area-inset-bottom));
-    padding-left: max(0.625rem, env(safe-area-inset-left));
-    padding-right: max(0.625rem, env(safe-area-inset-right));
+    padding-top: max(0.35rem, env(safe-area-inset-top));
+    padding-bottom: max(0.35rem, env(safe-area-inset-bottom));
+    padding-left: max(0.6rem, env(safe-area-inset-left));
+    padding-right: max(0.6rem, env(safe-area-inset-right));
   }
   .short-hide {
     display: none !important;
   }
   .short-emblem {
-    width: 190px !important;
+    width: 170px !important;
   }
   .short-history {
     max-height: 6.5rem !important;
+  }
+  .short-compact-gap {
+    gap: 0.35rem !important;
+  }
+  .short-compact-btn {
+    padding-top: 0.375rem !important;
+    padding-bottom: 0.375rem !important;
   }
 }
 
@@ -142,4 +149,34 @@
 
 .turn-pulse {
   animation: turn-pulse 1.9s ease-in-out infinite;
+}
+
+@keyframes vs-slam {
+  0% {
+    transform: scale(0.92);
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+.vs-slam {
+  animation: vs-slam 280ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+button:focus-visible,
+input:focus-visible,
+select:focus-visible {
+  outline: 2px solid #f0c975;
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .crest-pop,
+  .turn-pulse,
+  .vs-slam {
+    animation: none !important;
+  }
 }

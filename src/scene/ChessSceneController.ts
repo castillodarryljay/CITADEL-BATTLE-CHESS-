@@ -412,15 +412,15 @@ export class ChessSceneController {
     const isShortLandscape = !isPortrait && height < 500;
 
     // Gentle FOV adjustment so narrow split-screen/phones stay inside courtyard walls
-    const fov = safeAspect < 0.5 ? 69 : safeAspect < 0.72 ? 61 : isPortrait ? 54 : isShortLandscape ? 46 : 42;
+    const fov = safeAspect < 0.52 ? 74 : safeAspect < 0.72 ? 64 : isPortrait ? 55 : isShortLandscape ? 46 : 42;
     const vHalfRad = THREE.MathUtils.degToRad(fov / 2);
     const tanV = Math.tan(vHalfRad);
     const tanH = tanV * safeAspect;
 
     // Board half-width incl. engraved rim & piece overhang; depth accounts for HUD bars top/bottom
-    const boardHalfW = isPortrait ? 5.85 : 5.45;
+    const boardHalfW = isPortrait ? 6.2 : 5.45;
     const boardHalfD = 5.6;
-    const polarRad = isPortrait ? 0.76 : isShortLandscape ? 0.68 : 0.72; // radians from vertical (y-up)
+    const polarRad = isPortrait ? 0.68 : isShortLandscape ? 0.68 : 0.72; // radians from vertical (y-up)
     const sinP = Math.sin(polarRad);
     const cosP = Math.cos(polarRad);
 
@@ -431,7 +431,7 @@ export class ChessSceneController {
     const vertDist = vertProjectedHalf / tanV + boardHalfD * 0.25 * sinP;
 
     // Clamp cleanly inside the 22-unit curtain wall
-    const dist = Math.min(20.4, Math.max(11.4, horizDist, vertDist));
+    const dist = Math.min(21.2, Math.max(11.4, horizDist, vertDist));
     return { fov, dist, polarRad };
   }
 

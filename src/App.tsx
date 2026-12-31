@@ -56,10 +56,10 @@ import {
   createOnlineRoom,
   deleteWaitingRoom,
   findBattleMatchmaking,
-  findOrCreateQuickMatch,
   getInitialStateStrForVariant,
   getUserFullProfile,
   getUserProfile,
+  heartbeatWaitingRoom,
   joinOnlineRoom,
   offerRoomDraw,
   requestRoomRematch,
@@ -68,9 +68,15 @@ import {
   sendRoomEmote,
   subscribeToRoom,
   timestampToMs,
+  trySwitchWaitingRoomToMatch,
   updateUserRatingOnMatchEnd,
   verifyAndSaveUsername,
 } from './game/firebaseRoomService';
+import {
+  getMatchmakingStage,
+  type QueueActivitySummary,
+} from './game/matchmaking';
+import { validateUsername } from './game/usernameUtils';
 import {
   getRankTier,
   loadLocalProfile,
@@ -99,7 +105,7 @@ import { CustomizeModal } from './components/CustomizeModal';
 import { CharacterInspectorModal } from './components/CharacterInspectorModal';
 import { GameOverModal, PromotionModal, SettingsModal } from './components/GameModals';
 import { LoadingOverlay } from './components/LoadingOverlay';
-import { MultiplayerModal } from './components/MultiplayerModal';
+import { MultiplayerModal, type MatchedOpponentPreview } from './components/MultiplayerModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { ProfileModal } from './components/ProfileModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
@@ -232,8 +238,15 @@ export default function App() {
   const [onlineBusy, setOnlineBusy] = useState(false);
   const [quickMatchSearching, setQuickMatchSearching] = useState(false);
   const [searchSeconds, setSearchSeconds] = useState(0);
-  const [searchWindow, setSearchWindow] = useState(150);
+  const [searchWindow, setSearchWindow] = useState(100);
+  const [searchBroadened, setSearchBroadened] = useState(false);
+  const [queueActivity, setQueueActivity] = useState<QueueActivitySummary | null>(null);
+  const [matchedPreview, setMatchedPreview] = useState<MatchedOpponentPreview | null>(null);
   const searchTimerRef = useRef<number | null>(null);
+  const matchRevealTimerRef = useRef<number | null>(null);
+  const matchPollBusyRef = useRef(false);
+  const lastSearchScanRef = useRef(0);
+  const lastHeartbeatRef = useRef(0);
   const [onlineError, setOnlineError] = useState<string | null>(null);
   const [onlineRoom, setOnlineRoom] = useState<FirebaseRoomDoc | null>(null);
   const [liveClocks, setLiveClocks] = useState<{ w: number; b: number }>({ w: 300, b: 300 });
@@ -353,6 +366,7 @@ export default function App() {
       clearTimeout(noticeTimerRef.current);
       clearTimeout(emoteTimerRef.current);
       clearTimeout(aiTimerRef.current);
+      clearTimeout(matchRevealTimerRef.current ?? undefined);
       if (searchTimerRef.current) clearInterval(searchTimerRef.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -516,12 +530,13 @@ export default function App() {
           setBlackChecks(room.blackChecks);
           timeoutClaimedRef.current = false;
 
-          if (isFirstSync || isRematchReset) {
-            lastProcessedMoveCountRef.current = room.moveCount;
-            setLastRatingDelta(null);
-            setScreen('playing');
+          const enterRoomLive = () => {
             setShowMultiplayer(false);
             setQuickMatchSearching(false);
+            setSearchBroadened(false);
+            setQueueActivity(null);
+            setMatchedPreview(null);
+            setScreen('playing');
             setSelectedSquare(null);
             setPendingPromo(null);
             setHistory([]);
@@ -542,8 +557,81 @@ export default function App() {
               ctrl?.syncBoardInstant(getBoardPieces(chessRef.current));
             }
             ctrl?.focusCameraForColor(myColor, false);
+          };
+
+          if (isFirstSync || isRematchReset) {
+            lastProcessedMoveCountRef.current = room.moveCount;
+            setLastRatingDelta(null);
+
+            const showMatchReveal =
+              isFirstSync &&
+              room.matchmaking === true &&
+              room.status === 'active' &&
+              room.moveCount === 0 &&
+              Boolean(room.guestUid);
+
+            if (showMatchReveal) {
+              const myRating =
+                myColor === 'w'
+                  ? (room.whiteRating ?? room.hostRating ?? 1200)
+                  : (room.blackRating ?? room.guestRating ?? 1200);
+              const oppRating =
+                myColor === 'w'
+                  ? (room.blackRating ?? room.guestRating ?? 1200)
+                  : (room.whiteRating ?? room.hostRating ?? 1200);
+              const myName =
+                room.whiteUid === room.hostUid
+                  ? (myColor === 'w' ? room.hostName : room.guestName || 'Commander')
+                  : (myColor === 'b' ? room.hostName : room.guestName || 'Commander');
+              const oppName =
+                room.whiteUid === room.hostUid
+                  ? (myColor === 'w' ? room.guestName || 'Opponent' : room.hostName)
+                  : (myColor === 'b' ? room.guestName || 'Opponent' : room.hostName);
+              setQuickMatchSearching(false);
+              setShowMultiplayer(true);
+              setMatchedPreview({
+                myName,
+                myRating,
+                myColor,
+                oppName,
+                oppRating,
+                gameVariant: room.gameVariant,
+                timeControlSeconds: room.timeControlSeconds,
+              });
+              clearTimeout(matchRevealTimerRef.current ?? undefined);
+              matchRevealTimerRef.current = window.setTimeout(() => {
+                enterRoomLive();
+              }, 1300);
+            } else {
+              enterRoomLive();
+            }
             return;
           }
+
+          const applyOnlineRatingResult = (parsedOutcome: GameOutcome) => {
+            if (!uid) return;
+            void updateUserRatingOnMatchEnd(uid, room).then((res) => {
+              if (!res) return;
+              setLastRatingDelta({ delta: res.delta, newRating: res.newRating });
+              if (res.alreadyProcessed) return;
+              setUserProfile((prev) => {
+                const updated: UserProfileData = {
+                  ...prev,
+                  rating: res.newRating,
+                  peakRating: Math.max(prev.peakRating, res.newRating),
+                  totalMatches: prev.totalMatches + 1,
+                  wins: prev.wins + (parsedOutcome.winner === myColor ? 1 : 0),
+                  losses: prev.losses + (parsedOutcome.winner !== 'draw' && parsedOutcome.winner !== myColor ? 1 : 0),
+                  draws: prev.draws + (parsedOutcome.winner === 'draw' ? 1 : 0),
+                  winStreak: res.winStreak ?? prev.winStreak,
+                  bestWinStreak: res.bestWinStreak ?? prev.bestWinStreak,
+                  lastRatedRoomCode: room.roomCode,
+                };
+                saveLocalProfile(updated);
+                return updated;
+              });
+            });
+          };
 
           if (hasNewMove && room.lastFrom && room.lastTo) {
             lastProcessedMoveCountRef.current = room.moveCount;
@@ -575,22 +663,7 @@ export default function App() {
                 setOutcome(parsedOutcome);
                 ctrl?.playGameOverCelebration(parsedOutcome.winner);
                 soundEngine.playVictory();
-                if (uid) {
-                  void updateUserRatingOnMatchEnd(uid, room).then((res) => {
-                    if (res) {
-                      setLastRatingDelta({ delta: res.delta, newRating: res.newRating });
-                      setUserProfile((prev) => ({
-                        ...prev,
-                        rating: res.newRating,
-                        peakRating: Math.max(prev.peakRating, res.newRating),
-                        totalMatches: prev.totalMatches + 1,
-                        wins: prev.wins + (parsedOutcome.winner === myColor ? 1 : 0),
-                        losses: prev.losses + (parsedOutcome.winner !== 'draw' && parsedOutcome.winner !== myColor ? 1 : 0),
-                        draws: prev.draws + (parsedOutcome.winner === 'draw' ? 1 : 0),
-                      }));
-                    }
-                  });
-                }
+                applyOnlineRatingResult(parsedOutcome);
               }
             };
 
@@ -637,21 +710,8 @@ export default function App() {
           } else if (room.status === 'ended') {
             const parsedOutcome = parseOnlineOutcome(room);
             setOutcome(parsedOutcome);
-            if (uid && parsedOutcome) {
-              void updateUserRatingOnMatchEnd(uid, room).then((res) => {
-                if (res) {
-                  setLastRatingDelta({ delta: res.delta, newRating: res.newRating });
-                  setUserProfile((prev) => ({
-                    ...prev,
-                    rating: res.newRating,
-                    peakRating: Math.max(prev.peakRating, res.newRating),
-                    totalMatches: prev.totalMatches + 1,
-                    wins: prev.wins + (parsedOutcome.winner === myColor ? 1 : 0),
-                    losses: prev.losses + (parsedOutcome.winner !== 'draw' && parsedOutcome.winner !== myColor ? 1 : 0),
-                    draws: prev.draws + (parsedOutcome.winner === 'draw' ? 1 : 0),
-                  }));
-                }
-              });
+            if (parsedOutcome) {
+              applyOnlineRatingResult(parsedOutcome);
             }
           }
         },
@@ -674,10 +734,7 @@ export default function App() {
     setAuthBusy(true);
     setOnlineError(null);
     try {
-      const cred = await signInWithPopup(auth, googleProvider);
-      if (cred.user.displayName && nicknameRef.current === 'Commander') {
-        setNickname(cred.user.displayName.slice(0, 20));
-      }
+      await signInWithPopup(auth, googleProvider);
     } catch (err) {
       setOnlineError(err instanceof Error ? err.message : 'Google sign-in cancelled or failed.');
     } finally {
@@ -707,14 +764,17 @@ export default function App() {
         });
         flashNotice(`Username claimed and updated to "${savedName}"!`);
       } else {
-        const safeName = targetName.slice(0, 20) || 'Commander';
-        setNickname(safeName);
+        const check = validateUsername(targetName);
+        if (!check.ok) {
+          throw new Error(check.error);
+        }
+        setNickname(check.username);
         setUserProfile((prev) => {
-          const updated = { ...prev, username: safeName };
+          const updated = { ...prev, username: check.username };
           saveLocalProfile(updated);
           return updated;
         });
-        flashNotice(`Commander name set to "${safeName}"!`);
+        flashNotice(`Commander name set to "${check.username}"!`);
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Could not save username.';
@@ -766,15 +826,21 @@ export default function App() {
     setOnlineBusy(true);
     setOnlineError(null);
     setSearchSeconds(0);
-    setSearchWindow(150);
+    setSearchWindow(100);
+    setSearchBroadened(false);
+    setQueueActivity(null);
+    setMatchedPreview(null);
+    lastSearchScanRef.current = Date.now();
+    lastHeartbeatRef.current = Date.now();
     try {
       const result = await findBattleMatchmaking(
         nickname,
         userProfile.rating,
         gameVariant,
         timeControl,
-        150,
+        100,
       );
+      setQueueActivity(result.queueActivity);
       if (result.created) {
         setQuickMatchSearching(true);
       }
@@ -787,7 +853,42 @@ export default function App() {
     }
   };
 
-  // Matchmaking search window expansion over time
+  const runExpandingMatchScan = useCallback(
+    async (maxDiff: number, forceBroadened = false) => {
+      const currRoom = stateRef.current.onlineRoom;
+      if (!currRoom || currRoom.status !== 'waiting' || matchPollBusyRef.current) return;
+      matchPollBusyRef.current = true;
+      try {
+        const res = await trySwitchWaitingRoomToMatch(
+          currRoom.roomCode,
+          nickname,
+          userProfile.rating,
+          gameVariant,
+          timeControl,
+          maxDiff,
+          forceBroadened,
+        );
+        setQueueActivity(res.queueActivity);
+        if (res.matchedRoomCode) {
+          attachToRoom(res.matchedRoomCode);
+        }
+      } catch {
+        // Retry cleanly on next tick
+      } finally {
+        matchPollBusyRef.current = false;
+      }
+    },
+    [attachToRoom, gameVariant, nickname, timeControl, userProfile.rating],
+  );
+
+  const handleBroadenSearch = useCallback(() => {
+    setSearchBroadened(true);
+    setSearchWindow(4000);
+    lastSearchScanRef.current = Date.now();
+    void runExpandingMatchScan(4000, true);
+  }, [runExpandingMatchScan]);
+
+  // Active matchmaking expansion + re-scan + heartbeat loop
   useEffect(() => {
     if (!quickMatchSearching) {
       if (searchTimerRef.current) {
@@ -795,17 +896,29 @@ export default function App() {
         searchTimerRef.current = null;
       }
       setSearchSeconds(0);
-      setSearchWindow(150);
+      setSearchWindow(100);
+      setSearchBroadened(false);
       return;
     }
 
     const interval = window.setInterval(() => {
       setSearchSeconds((prev) => {
         const next = prev + 1;
-        if (next >= 12) setSearchWindow(500);
-        else if (next >= 8) setSearchWindow(350);
-        else if (next >= 4) setSearchWindow(250);
-        else setSearchWindow(150);
+        const stage = getMatchmakingStage(next, searchBroadened);
+        setSearchWindow(stage.maxDiff);
+
+        const now = Date.now();
+        // Re-scan waiting rooms every 3.5 seconds as the bracket expands
+        if (now - lastSearchScanRef.current >= 3500) {
+          lastSearchScanRef.current = now;
+          void runExpandingMatchScan(stage.maxDiff, searchBroadened);
+        }
+        // Refresh our waiting room timestamp every 25s so stale closed tabs expire automatically
+        const waitingCode = stateRef.current.onlineRoom?.roomCode;
+        if (waitingCode && stateRef.current.onlineRoom?.status === 'waiting' && now - lastHeartbeatRef.current >= 25000) {
+          lastHeartbeatRef.current = now;
+          void heartbeatWaitingRoom(waitingCode);
+        }
         return next;
       });
     }, 1000);
@@ -815,7 +928,7 @@ export default function App() {
       window.clearInterval(interval);
       searchTimerRef.current = null;
     };
-  }, [quickMatchSearching]);
+  }, [quickMatchSearching, runExpandingMatchScan, searchBroadened]);
 
   // AI Web Worker initialization (for Chess variants)
   useEffect(() => {
@@ -1390,6 +1503,8 @@ export default function App() {
   const handleReturnToTitle = () => {
     if (mode === 'online') detachRoom(true);
     clearTimeout(aiTimerRef.current);
+    clearTimeout(matchRevealTimerRef.current ?? undefined);
+    setMatchedPreview(null);
     aiRequestIdRef.current++;
     setAiThinking(false);
     setOnlineRoom(null);
@@ -1458,6 +1573,14 @@ export default function App() {
     return list;
   }, [onlineRoom]);
 
+  const onlineRatingFor = (c: PieceColor) => {
+    if (!onlineRoom) return null;
+    return c === 'w'
+      ? (typeof onlineRoom.whiteRating === 'number' ? onlineRoom.whiteRating : onlineRoom.hostRating ?? 1200)
+      : (typeof onlineRoom.blackRating === 'number' ? onlineRoom.blackRating : onlineRoom.guestRating ?? 1200);
+  };
+  const topRating = mode === 'online' ? onlineRatingFor(topColor) : null;
+  const bottomRating = mode === 'online' ? onlineRatingFor(bottomColor) : null;
   const topAccentCss = `#${ringPalette[topColor].ringHex.toString(16).padStart(6, '0')}`;
   const bottomAccentCss = `#${ringPalette[bottomColor].ringHex.toString(16).padStart(6, '0')}`;
 
@@ -1492,26 +1615,27 @@ export default function App() {
             <button
               type="button"
               onClick={() => setShowProfile(true)}
-              className="panel-stone rounded-full py-1.5 px-3.5 flex items-center gap-2 border border-amber-500/35 hover:border-amber-400 bg-stone-950/85 hover:bg-stone-900 transition-all pointer-events-auto cursor-pointer shadow-md group"
+              className="panel-stone rounded-lg py-1.5 px-3.5 flex items-center gap-2.5 border border-amber-500/35 hover:border-amber-300/80 bg-stone-950/88 hover:bg-stone-900/95 transition-all pointer-events-auto cursor-pointer shadow-lg group"
               aria-label="Commander Profile & Elo Battle Points"
               title="View Commander Profile, Elo Points, Rank & Match History"
             >
-              <span className="text-base group-hover:scale-110 transition-transform">
+              <span className="text-base leading-none group-hover:scale-110 transition-transform" aria-hidden="true">
                 {getRankTier(userProfile.rating).badge}
               </span>
-              <span className="font-display text-xs font-bold text-amber-200 truncate max-w-[130px]">
+              <span className="font-display text-xs sm:text-[13px] font-bold text-amber-100 truncate max-w-[130px] tracking-wide">
                 {userProfile.username}
               </span>
-              <span className="text-[11px] font-bold text-amber-400 font-mono">
+              <span className="text-stone-600" aria-hidden="true">·</span>
+              <span className="text-[11px] font-bold text-amber-400 font-mono tabular-nums whitespace-nowrap">
                 {userProfile.rating.toLocaleString()} PTS
               </span>
-              <span className={`text-[10px] font-semibold hidden sm:inline ${getRankTier(userProfile.rating).color}`}>
+              <span className={`text-[10px] font-semibold hidden sm:inline whitespace-nowrap ${getRankTier(userProfile.rating).color}`}>
                 · {getRankTier(userProfile.rating).name}
               </span>
             </button>
           </div>
 
-          <div className="flex flex-col items-center gap-2 w-full max-w-md pointer-events-auto">
+          <div className="flex flex-col items-center gap-1.5 sm:gap-2 short-compact-gap w-full max-w-md pointer-events-auto">
             {/* Game Mode / Variant Selector */}
             <div className="panel-stone-subtle rounded-lg p-1 w-full grid grid-cols-5 gap-1">
               {VARIANT_LIST.map((v) => (
@@ -1530,7 +1654,7 @@ export default function App() {
                       controllerRef.current?.syncBoardInstant(getBoardPieces(chessRef.current));
                     }
                   }}
-                  className={`rounded-md py-1.5 px-1 text-[10px] sm:text-[11px] font-bold tracking-wide cursor-pointer truncate transition-colors ${
+                  className={`rounded-md py-1.5 short-compact-btn px-0.5 text-[9.5px] sm:text-[11px] font-bold tracking-tight sm:tracking-wide cursor-pointer truncate transition-colors ${
                     gameVariant === v.id
                       ? 'bg-amber-600 text-stone-950'
                       : 'text-stone-300 hover:text-amber-100 hover:bg-stone-800/70'
@@ -1541,7 +1665,7 @@ export default function App() {
               ))}
             </div>
 
-            <div className="flex flex-row gap-2 w-full">
+            <div className="flex flex-row gap-1.5 sm:gap-2 w-full">
               <button
                 type="button"
                 data-start="true"
@@ -1549,24 +1673,24 @@ export default function App() {
                   e.currentTarget.blur();
                   startLocalGame('local');
                 }}
-                className="btn-primary-gold flex-1 rounded-lg py-2.5 px-3 font-display text-xs sm:text-sm font-bold tracking-wider uppercase inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                className="btn-primary-gold flex-1 min-w-0 rounded-lg py-2.5 short-compact-btn px-2 sm:px-3 font-display text-[11px] sm:text-sm font-bold tracking-wider uppercase inline-flex items-center justify-center gap-1 sm:gap-1.5 cursor-pointer whitespace-nowrap"
               >
-                <Users className="w-4 h-4 shrink-0" />
+                <Users className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
                 2P Local
               </button>
               <button
                 type="button"
                 onClick={() => setShowMultiplayer(true)}
-                className="btn-secondary-iron flex-1 rounded-lg py-2.5 px-3 font-display text-xs sm:text-sm font-bold tracking-wider uppercase inline-flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+                className="btn-secondary-iron flex-1 min-w-0 rounded-lg py-2.5 short-compact-btn px-2 sm:px-3 font-display text-[11px] sm:text-sm font-bold tracking-wider uppercase inline-flex items-center justify-center gap-1 sm:gap-1.5 cursor-pointer whitespace-nowrap"
               >
-                <Swords className="w-4 h-4 text-amber-400 shrink-0" />
+                <Swords className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-amber-400 shrink-0" />
                 Online PvP
               </button>
               <button
                 type="button"
                 onClick={() => setShowCustomize(true)}
                 aria-label="Customize board, sky and armies"
-                className="btn-secondary-iron rounded-lg py-2.5 px-3 inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
+                className="btn-secondary-iron rounded-lg py-2.5 short-compact-btn px-2.5 sm:px-3 inline-flex items-center justify-center gap-1.5 cursor-pointer shrink-0"
               >
                 <Palette className="w-4 h-4 text-amber-300" />
                 <span className="hidden sm:inline font-display text-xs font-bold uppercase tracking-wider">Style</span>
@@ -1607,13 +1731,18 @@ export default function App() {
           {/* Top Perimeter Zone: Opponent plaque + utility buttons + compact status strip */}
           <div className="flex flex-col gap-1.5 w-full">
             <div className="flex items-start justify-between gap-2">
-              <div className="panel-stone rounded-lg px-2.5 sm:px-3 py-1.5 sm:py-2 flex items-center gap-2 sm:gap-3 pointer-events-auto max-w-[66vw]">
-                <div className="w-2.5 h-7 rounded-sm shrink-0" style={{ background: topAccentCss }} />
-                <div className="min-w-0">
+              <div className="panel-stone rounded-lg px-2 sm:px-3 py-1.5 sm:py-2 flex items-center gap-2 sm:gap-3 pointer-events-auto min-w-0 max-w-[calc(100vw-220px)] sm:max-w-[66vw]">
+                <div className="w-2 h-6 sm:w-2.5 sm:h-7 rounded-sm shrink-0" style={{ background: topAccentCss }} />
+                <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5 sm:gap-2">
                     <span className="font-display text-xs sm:text-sm font-bold text-stone-100 truncate">
                       {topName}
                     </span>
+                    {topRating !== null && (
+                      <span className="hidden sm:inline font-mono text-[10px] font-bold text-amber-300 tabular-nums shrink-0">
+                        {topRating.toLocaleString()}
+                      </span>
+                    )}
                     <span className="hidden sm:inline text-[9px] uppercase tracking-wider px-1.5 py-0.5 rounded bg-stone-800/90 text-amber-200/85 border border-amber-500/25 font-semibold shrink-0">
                       {VARIANT_META[gameVariant].shortName}
                     </span>
@@ -1628,7 +1757,7 @@ export default function App() {
                       </span>
                     )}
                   </div>
-                  <div className="flex items-center gap-0.5 min-h-[16px] flex-wrap">
+                  <div className="flex items-center gap-0.5 min-h-[15px] flex-wrap">
                     {isDama ? (
                       <span className="text-[10px] text-amber-200/90 tabular-nums">
                         Captured: {topColor === 'w' ? damaState.capturedByWhite : damaState.capturedByBlack}
@@ -1658,14 +1787,14 @@ export default function App() {
                   </div>
                 </div>
                 {mode === 'online' && onlineRoom && (
-                  <div className="font-mono text-sm sm:text-base font-bold text-amber-100 tabular-nums pl-2 border-l border-amber-500/20">
+                  <div className="font-mono text-xs sm:text-base font-bold text-amber-100 tabular-nums pl-1.5 sm:pl-2 border-l border-amber-500/20 shrink-0">
                     {formatClock(topClock, onlineRoom.timeControlSeconds === 0)}
                   </div>
                 )}
               </div>
 
               {/* Right Utility Buttons */}
-              <div className="flex items-center gap-1.5 pointer-events-auto">
+              <div className="flex items-center gap-1 sm:gap-1.5 pointer-events-auto shrink-0">
                 <button
                   type="button"
                   tabIndex={-1}
@@ -1675,9 +1804,9 @@ export default function App() {
                   }}
                   aria-label="Reset camera view"
                   title="Reset Camera (R)"
-                  className="panel-stone-subtle w-9 h-9 rounded-lg flex items-center justify-center text-stone-200 hover:text-amber-200 cursor-pointer"
+                  className="panel-stone-subtle w-8 h-8 sm:w-9 sm:h-9 rounded-lg flex items-center justify-center text-stone-200 hover:text-amber-200 cursor-pointer"
                 >
-                  <LocateFixed className="w-4 h-4" />
+                  <LocateFixed className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                 </button>
                 <button
                   type="button"
@@ -1687,9 +1816,9 @@ export default function App() {
                     setShowCustomize(true);
                   }}
                   aria-label="Customize arena"
-                  className="panel-stone-subtle w-9 h-9 rounded-lg flex items-center justify-center text-amber-200 hover:text-amber-100 cursor-pointer"
+                  className="panel-stone-subtle w-8 h-8 sm:w-9 sm:h-9 rounded-lg flex items-center justify-center text-amber-200 hover:text-amber-100 cursor-pointer"
                 >
-                  <Palette className="w-4 h-4" />
+                  <Palette className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                 </button>
                 <button
                   type="button"
@@ -1699,9 +1828,9 @@ export default function App() {
                     setSettings((s) => ({ ...s, muted: !s.muted }));
                   }}
                   aria-label={settings.muted ? 'Unmute audio' : 'Mute audio'}
-                  className="panel-stone-subtle w-9 h-9 rounded-lg flex items-center justify-center text-stone-200 hover:text-amber-200 cursor-pointer"
+                  className="panel-stone-subtle w-8 h-8 sm:w-9 sm:h-9 rounded-lg flex items-center justify-center text-stone-200 hover:text-amber-200 cursor-pointer"
                 >
-                  {settings.muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+                  {settings.muted ? <VolumeX className="w-3.5 h-3.5 sm:w-4 sm:h-4" /> : <Volume2 className="w-3.5 h-3.5 sm:w-4 sm:h-4" />}
                 </button>
                 <button
                   type="button"
@@ -1712,9 +1841,9 @@ export default function App() {
                   }}
                   aria-label="Commander profile & battle points"
                   title={`Commander Profile (${userProfile.rating} PTS)`}
-                  className="panel-stone-subtle w-9 h-9 rounded-lg flex items-center justify-center text-amber-300 hover:text-amber-100 cursor-pointer"
+                  className="panel-stone-subtle w-8 h-8 sm:w-9 sm:h-9 rounded-lg flex items-center justify-center text-amber-300 hover:text-amber-100 cursor-pointer"
                 >
-                  <Trophy className="w-4 h-4" />
+                  <Trophy className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                 </button>
                 <button
                   type="button"
@@ -1724,9 +1853,9 @@ export default function App() {
                     setShowSettings(true);
                   }}
                   aria-label="Open settings"
-                  className="panel-stone-subtle w-9 h-9 rounded-lg flex items-center justify-center text-stone-200 hover:text-amber-200 cursor-pointer"
+                  className="panel-stone-subtle w-8 h-8 sm:w-9 sm:h-9 rounded-lg flex items-center justify-center text-stone-200 hover:text-amber-200 cursor-pointer"
                 >
-                  <Settings className="w-4 h-4" />
+                  <Settings className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                 </button>
                 <button
                   type="button"
@@ -1736,9 +1865,9 @@ export default function App() {
                     handleReturnToTitle();
                   }}
                   aria-label="Return to title screen"
-                  className="panel-stone-subtle w-9 h-9 rounded-lg flex items-center justify-center text-stone-200 hover:text-amber-200 cursor-pointer"
+                  className="panel-stone-subtle w-8 h-8 sm:w-9 sm:h-9 rounded-lg flex items-center justify-center text-stone-200 hover:text-amber-200 cursor-pointer"
                 >
-                  <Home className="w-4 h-4" />
+                  <Home className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                 </button>
               </div>
             </div>
@@ -1880,6 +2009,11 @@ export default function App() {
                       <span className="font-display text-xs sm:text-sm font-bold text-stone-100 truncate">
                         {bottomName}
                       </span>
+                      {bottomRating !== null && (
+                        <span className="hidden sm:inline font-mono text-[10px] font-bold text-amber-300 tabular-nums shrink-0">
+                          {bottomRating.toLocaleString()}
+                        </span>
+                      )}
                       {turn === bottomColor && !outcome && (
                         <span className="turn-pulse text-[10px] uppercase tracking-wider px-1.5 py-0.5 rounded bg-amber-500/25 text-amber-200 border border-amber-400/50 font-semibold shrink-0">
                           Your Turn
@@ -2043,18 +2177,30 @@ export default function App() {
           authBusy={authBusy}
           onSignIn={() => void handleSignIn()}
           onSignOut={() => void handleSignOut()}
-          onSaveUsername={() => void handleSaveUsername()}
+          onSaveUsername={() => {
+            void handleSaveUsername().catch(() => {
+              // Error is already surfaced via onlineError in MultiplayerModal
+            });
+          }}
           waitingRoomCode={onlineRoom?.status === 'waiting' && !quickMatchSearching ? onlineRoom.roomCode : null}
           quickMatchSearching={quickMatchSearching}
           searchSeconds={searchSeconds}
           searchWindow={searchWindow}
+          searchBroadened={searchBroadened}
+          queueActivity={queueActivity}
+          matchedPreview={matchedPreview}
+          onBroadenSearch={handleBroadenSearch}
           busy={onlineBusy}
           error={onlineError}
           onCreateRoom={() => void handleCreateOnlineRoom()}
           onJoinRoom={(code) => void handleJoinOnlineRoom(code)}
           onQuickMatch={() => void handleQuickMatch()}
           onCancelQuickMatch={() => {
+            clearTimeout(matchRevealTimerRef.current ?? undefined);
             setQuickMatchSearching(false);
+            setSearchBroadened(false);
+            setQueueActivity(null);
+            setMatchedPreview(null);
             detachRoom(true);
             setOnlineRoom(null);
           }}

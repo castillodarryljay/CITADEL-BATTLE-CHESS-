@@ -74,7 +74,8 @@ service cloud.firestore {
         && (!('hostRating' in data) || (data.hostRating is number && data.hostRating >= 100 && data.hostRating <= 4000))
         && (!('guestRating' in data) || (data.guestRating is number && data.guestRating >= 100 && data.guestRating <= 4000))
         && (!('whiteRating' in data) || (data.whiteRating is number && data.whiteRating >= 100 && data.whiteRating <= 4000))
-        && (!('blackRating' in data) || (data.blackRating is number && data.blackRating >= 100 && data.blackRating <= 4000));
+        && (!('blackRating' in data) || (data.blackRating is number && data.blackRating >= 100 && data.blackRating <= 4000))
+        && (!('matchmaking' in data) || data.matchmaking is bool);
     }
 
     function isImmutablePreserved() {
@@ -108,6 +109,16 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && incoming().lastTurnAt == request.time
         && changed.hasOnly(['guestUid', 'guestName', 'blackUid', 'status', 'guestRating', 'blackRating', 'whiteRating', 'updatedAt', 'lastTurnAt']);
+    }
+
+    function isHeartbeatAction() {
+      let changed = incoming().diff(existing()).affectedKeys();
+      return isSignedIn()
+        && existing().status == 'waiting'
+        && existing().guestUid == ''
+        && request.auth.uid == existing().hostUid
+        && incoming().updatedAt == request.time
+        && changed.hasOnly(['updatedAt']);
     }
 
     function isMoveAction() {
@@ -265,6 +276,7 @@ service cloud.firestore {
         && isValidRoomShape(incoming(), roomCode)
         && (
           isJoinAction()
+          || isHeartbeatAction()
           || isMoveAction()
           || isDrawOfferAction()
           || isDrawRespondAction()
@@ -281,15 +293,35 @@ service cloud.firestore {
 
     function isValidUserProfile(data, uid) {
       return data.uid == uid
-        && data.username is string && data.username.size() >= 2 && data.username.size() <= 24
+        && data.username is string
+        && data.username.size() >= 2 && data.username.size() <= 24
+        && data.username.matches('^[A-Za-z0-9](?:[A-Za-z0-9 _-]{0,22}[A-Za-z0-9])$')
+        && (!('usernameKey' in data) || (data.usernameKey is string && data.usernameKey.matches('^[a-z0-9](?:[a-z0-9_-]{0,22}[a-z0-9])$')))
         && (!('email' in data) || (data.email is string && data.email.size() <= 128))
+        && (!('winStreak' in data) || (data.winStreak is number && data.winStreak >= 0 && data.winStreak <= 100000))
+        && (!('bestWinStreak' in data) || (data.bestWinStreak is number && data.bestWinStreak >= 0 && data.bestWinStreak <= 100000))
+        && (!('lastRatedRoomCode' in data) || (data.lastRatedRoomCode is string && data.lastRatedRoomCode.size() <= 6))
+        && (!('lastMoveCount' in data) || (data.lastMoveCount is number && data.lastMoveCount >= 0 && data.lastMoveCount <= 1000))
         && data.rating is number && data.rating >= 100 && data.rating <= 4000
         && data.peakRating is number && data.peakRating >= 100 && data.peakRating <= 4000
         && data.wins is number && data.wins >= 0 && data.wins <= 100000
         && data.losses is number && data.losses >= 0 && data.losses <= 100000
         && data.draws is number && data.draws >= 0 && data.draws <= 100000
         && data.totalMatches is number && data.totalMatches >= 0 && data.totalMatches <= 100000
-        && data.updatedAt is timestamp;
+        && data.updatedAt == request.time
+        && data.keys().hasOnly([
+          'uid', 'username', 'usernameKey', 'email',
+          'rating', 'peakRating', 'wins', 'losses', 'draws', 'totalMatches',
+          'winStreak', 'bestWinStreak', 'lastRatedRoomCode', 'lastMoveCount', 'updatedAt'
+        ]);
+    }
+
+    function isValidUsernameDoc(data, username) {
+      return username.size() >= 2 && username.size() <= 24
+        && username.matches('^[a-z0-9](?:[a-z0-9_-]{0,22}[a-z0-9])$')
+        && data.keys().hasOnly(['uid', 'updatedAt'])
+        && data.uid == request.auth.uid
+        && data.updatedAt == request.time;
     }
 
     match /users/{userId} {
@@ -303,14 +335,10 @@ service cloud.firestore {
     match /usernames/{username} {
       allow get: if isSignedIn();
       allow create: if isSignedIn()
-        && username.size() >= 2 && username.size() <= 24
-        && request.resource.data.uid == request.auth.uid
-        && request.resource.data.updatedAt is timestamp;
+        && isValidUsernameDoc(request.resource.data, username);
       allow update: if isSignedIn()
-        && username.size() >= 2 && username.size() <= 24
         && resource.data.uid == request.auth.uid
-        && request.resource.data.uid == request.auth.uid
-        && request.resource.data.updatedAt is timestamp;
+        && isValidUsernameDoc(request.resource.data, username);
       allow delete: if isSignedIn()
         && resource.data.uid == request.auth.uid;
     }

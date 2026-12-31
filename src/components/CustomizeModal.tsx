@@ -32,12 +32,12 @@ export function CustomizeModal({ value, onChange, onOpenInspector, onClose }: Cu
 
   return (
     <div
-      className="fixed inset-0 z-40 flex items-center justify-end p-3 sm:p-5 pointer-events-none"
+      className="fixed inset-0 z-40 flex items-center justify-center sm:justify-end p-3 sm:p-5 pointer-events-none"
       role="dialog"
       aria-modal="true"
       aria-label="Customize Arena"
     >
-      <div className="panel-stone pointer-events-auto rounded-xl w-full max-w-sm max-h-[90dvh] flex flex-col text-stone-100 shadow-2xl">
+      <div className="panel-stone pointer-events-auto rounded-xl w-full max-w-sm max-h-[92dvh] flex flex-col text-stone-100 shadow-2xl">
         <div className="flex items-center justify-between border-b border-amber-500/20 px-4 py-3">
           <div className="flex items-center gap-2">
             <Palette className="w-5 h-5 text-amber-400" />

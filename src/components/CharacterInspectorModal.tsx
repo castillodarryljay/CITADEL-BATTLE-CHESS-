@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { ANIMATION_CANDIDATES, type AnimationRole } from '../game/modelConfig';
 import { getArmyPreset, getRingPalette } from '../game/themes';
-import type { ArmyPresetId, CustomizationSettings, PieceColor, PieceType, RingPaletteId } from '../game/types';
+import type { ArmyPresetId, CustomizationSettings, PieceColor, RingPaletteId } from '../game/types';
 import { CharacterPreviewStage, type PreviewUnitKind } from '../scene/CharacterPreviewStage';
 import { sharedModelLibrary } from '../scene/modelLoader';
 
@@ -91,16 +91,14 @@ export function CharacterInspectorModal({ customization, onClose }: CharacterIns
     (roster: RosterItem, side: PieceColor, preset: ArmyPresetId, palette: RingPaletteId) => {
       const stage = stageRef.current;
       if (!stage) return;
-      const effectiveColor: PieceColor =
-        roster.unit.kind === 'dama' ? side : roster.side === 'w' ? side : side === 'w' ? 'b' : 'w';
-      const info = stage.setCharacter(effectiveColor, roster.unit, {
+      const info = stage.setCharacter(side, roster.unit, {
         ...customization,
         armyPresetId: preset,
         ringPaletteId: palette,
       });
       setUnitLabel(info.label);
       setAvailableClips(info.availableClips);
-      setSelectedClipName(info.availableClips[0] ?? '');
+      setSelectedClipName(info.activeClipName || '');
       setActiveRole('idle');
       setPlaying(true);
     },
@@ -148,12 +146,14 @@ export function CharacterInspectorModal({ customization, onClose }: CharacterIns
     const stage = stageRef.current;
     if (!stage) return;
     const clipName = stage.playRole(role);
+    setPlaying(true);
     if (clipName) setSelectedClipName(clipName);
   };
 
   const handleSelectClip = (clipName: string) => {
     setSelectedClipName(clipName);
     setActiveRole('custom');
+    setPlaying(true);
     stageRef.current?.playClipByName(clipName);
   };
 
@@ -169,16 +169,16 @@ export function CharacterInspectorModal({ customization, onClose }: CharacterIns
       aria-modal="true"
       aria-label="360 Character Inspector"
     >
-      <div className="panel-stone rounded-2xl w-full max-w-5xl h-[94dvh] sm:max-h-[92dvh] flex flex-col shadow-2xl overflow-hidden text-stone-100">
+      <div className="panel-stone rounded-2xl w-full max-w-6xl h-[94dvh] flex flex-col shadow-2xl overflow-hidden text-stone-100">
         {/* Header */}
-        <div className="flex items-center justify-between px-4 sm:px-5 py-3 border-b border-amber-500/20 bg-stone-950/90 shrink-0">
-          <div className="flex items-center gap-2.5">
-            <Eye className="w-5 h-5 text-amber-400" />
-            <div>
-              <h2 className="font-display text-sm sm:text-lg font-bold tracking-wide text-amber-100">
+        <div className="flex items-center justify-between px-3 sm:px-5 py-2 sm:py-3 border-b border-amber-500/20 bg-stone-950/90 shrink-0 gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <Eye className="w-4 h-4 sm:w-5 sm:h-5 text-amber-400 shrink-0" />
+            <div className="min-w-0">
+              <h2 className="font-display text-xs sm:text-lg font-bold tracking-wide text-amber-100 truncate">
                 360° Character &amp; Animation Inspector
               </h2>
-              <p className="text-[10px] sm:text-[11px] text-stone-400 hidden sm:block">
+              <p className="short-hide text-[10px] sm:text-[11px] text-stone-400 hidden sm:block">
                 Inspect 3D combat animations, gear, steed mounts, and team colorways in full 360 degrees.
               </p>
             </div>
@@ -234,11 +234,11 @@ export function CharacterInspectorModal({ customization, onClose }: CharacterIns
         </div>
 
         {/* Main Content Grid (Responsive: tabs on mobile, 3-column grid on desktop) */}
-        <div className="grid grid-cols-1 lg:grid-cols-[280px_1fr_300px] flex-1 overflow-hidden">
+        <div className="grid grid-cols-1 lg:grid-cols-[260px_1fr_290px] flex-1 min-h-0 overflow-hidden">
           {/* Left Column: Roster Selection (Visible on desktop OR when mobile activeTab === 'roster') */}
           <div
-            className={`border-r border-amber-500/20 p-3.5 bg-stone-950/40 overflow-y-auto history-scroll space-y-3 ${
-              activeTab === 'roster' ? 'flex flex-col' : 'hidden lg:flex lg:flex-col'
+            className={`lg:border-r border-amber-500/20 p-3.5 bg-stone-950/40 overflow-y-auto history-scroll space-y-3 min-h-0 ${
+              activeTab === 'roster' ? 'flex flex-col flex-1' : 'hidden lg:flex lg:flex-col'
             }`}
           >
             <div className="text-[11px] uppercase tracking-wider text-amber-200/90 font-semibold">
@@ -274,72 +274,78 @@ export function CharacterInspectorModal({ customization, onClose }: CharacterIns
 
           {/* Center Column: 360 WebGL Turntable Canvas + Playback Bar (Visible on desktop OR when mobile activeTab === 'preview') */}
           <div
-            className={`flex-col relative bg-stone-950/90 overflow-hidden ${
+            className={`flex-col relative bg-stone-950/90 min-h-0 overflow-hidden ${
               activeTab === 'preview' ? 'flex flex-1' : 'hidden lg:flex'
             }`}
           >
-            <div className="absolute top-3 left-3 z-10 flex items-center gap-2">
-              <span className="panel-stone px-3 py-1 rounded-md font-display text-xs font-bold text-amber-200 uppercase tracking-wider">
-                {unitLabel}
-              </span>
-              <span className="panel-stone-subtle px-2.5 py-1 rounded-md text-[11px] text-stone-300 font-medium">
-                Drag to orbit · Pinch to zoom
-              </span>
-            </div>
+            <div className="absolute top-2.5 left-2.5 right-2.5 z-10 flex items-start justify-between gap-2 pointer-events-none">
+              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                <span className="panel-stone px-2.5 py-1 rounded-md font-display text-[11px] sm:text-xs font-bold text-amber-200 uppercase tracking-wider truncate max-w-[48vw] sm:max-w-none">
+                  {unitLabel}
+                </span>
+                <span className="panel-stone-subtle short-hide hidden sm:inline px-2 py-1 rounded-md text-[10px] sm:text-[11px] text-stone-300 font-medium">
+                  Drag to orbit · Pinch/scroll to zoom
+                </span>
+              </div>
 
-            <div className="absolute top-3 right-3 z-10 flex items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => {
-                  setAutoRotate((v) => !v);
-                  stageRef.current?.setAutoRotate(!autoRotate);
-                }}
-                className={`panel-stone px-2.5 py-1 rounded-md text-xs font-semibold cursor-pointer ${
-                  autoRotate ? 'text-amber-300 border-amber-400/60' : 'text-stone-400'
-                }`}
-              >
-                Turntable {autoRotate ? 'ON' : 'OFF'}
-              </button>
-              <button
-                type="button"
-                onClick={() => stageRef.current?.resetCamera()}
-                aria-label="Reset camera"
-                className="panel-stone w-8 h-8 rounded-md flex items-center justify-center text-stone-300 hover:text-amber-200 cursor-pointer"
-              >
-                <LocateFixed className="w-4 h-4" />
-              </button>
+              <div className="flex items-center gap-1.5 pointer-events-auto shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !autoRotate;
+                    setAutoRotate(next);
+                    stageRef.current?.setAutoRotate(next);
+                  }}
+                  aria-label={autoRotate ? 'Turn off turntable auto-rotation' : 'Turn on turntable auto-rotation'}
+                  className={`panel-stone px-2 sm:px-2.5 py-1 rounded-md text-[10px] sm:text-xs font-semibold cursor-pointer whitespace-nowrap ${
+                    autoRotate ? 'text-amber-300 border-amber-400/60' : 'text-stone-400'
+                  }`}
+                >
+                  Spin {autoRotate ? 'ON' : 'OFF'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => stageRef.current?.resetCamera()}
+                  aria-label="Reset camera"
+                  title="Reset 360 camera"
+                  className="panel-stone w-7 h-7 sm:w-8 sm:h-8 rounded-md flex items-center justify-center text-stone-300 hover:text-amber-200 cursor-pointer"
+                >
+                  <LocateFixed className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+                </button>
+              </div>
             </div>
 
             {/* Canvas Mount */}
-            <div className="flex-1 w-full h-full min-h-[320px] relative">
-              <div ref={mountRef} className="w-full h-full cursor-grab active:cursor-grabbing" />
+            <div className="flex-1 w-full min-h-0 relative">
+              <div ref={mountRef} className="w-full h-full cursor-grab active:cursor-grabbing" data-testid="inspector-canvas-mount" />
               {isLoading && (
-                <div className="absolute inset-0 bg-stone-950/90 flex flex-col items-center justify-center gap-3 z-20">
+                <div className="absolute inset-0 bg-stone-950/90 flex flex-col items-center justify-center gap-2.5 z-20 p-4 text-center">
                   <div className="w-8 h-8 border-2 border-amber-500 border-t-transparent rounded-full animate-spin" />
-                  <div className="font-display text-sm font-bold text-amber-200 tracking-wider">
-                    Loading 3D Character Models ({loadProgress}%)
+                  <div className="font-display text-xs sm:text-sm font-bold text-amber-200 tracking-wider">
+                    Loading 3D Models ({loadProgress}%)
                   </div>
-                  <div className="text-xs text-stone-400">Preparing turntable stage...</div>
+                  <div className="text-[11px] text-stone-400">Preparing turntable stage...</div>
                 </div>
               )}
             </div>
 
             {/* Bottom Playback & Speed Bar */}
-            <div className="panel-stone-subtle px-4 py-2.5 border-t border-amber-500/20 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2">
+            <div className="panel-stone-subtle px-3 sm:px-4 py-1.5 sm:py-2.5 border-t border-amber-500/20 flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
                 <button
                   type="button"
+                  aria-label={playing ? 'Pause animation' : 'Play animation'}
                   onClick={() => {
                     const next = !playing;
                     setPlaying(next);
                     stageRef.current?.setAnimPlaying(next);
                   }}
-                  className="btn-primary-gold w-8 h-8 rounded-lg flex items-center justify-center cursor-pointer"
+                  className="btn-primary-gold w-7 h-7 sm:w-8 sm:h-8 rounded-lg flex items-center justify-center cursor-pointer shrink-0"
                 >
-                  {playing ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
+                  {playing ? <Pause className="w-3.5 h-3.5 sm:w-4 sm:h-4" /> : <Play className="w-3.5 h-3.5 sm:w-4 sm:h-4" />}
                 </button>
-                <span className="text-xs text-stone-300 font-medium">
-                  {playing ? 'Playing Animation' : 'Paused'}
+                <span className="text-[11px] sm:text-xs text-stone-300 font-medium truncate">
+                  {playing ? 'Playing' : 'Paused'}
                 </span>
               </div>
 
@@ -358,7 +364,8 @@ export function CharacterInspectorModal({ customization, onClose }: CharacterIns
                     setSpeed(val);
                     stageRef.current?.setAnimSpeed(val);
                   }}
-                  className="w-24 accent-amber-500 cursor-pointer"
+                  aria-label="Animation playback speed"
+                  className="w-20 sm:w-24 accent-amber-500 cursor-pointer"
                 />
               </div>
             </div>
@@ -366,8 +373,8 @@ export function CharacterInspectorModal({ customization, onClose }: CharacterIns
 
           {/* Right Column: Animation Clips & Customization Options */}
           <div
-            className={`border-l border-amber-500/20 p-4 bg-stone-950/40 overflow-y-auto history-scroll space-y-4 ${
-              activeTab === 'animations' ? 'flex flex-col' : 'hidden lg:block'
+            className={`lg:border-l border-amber-500/20 p-3.5 sm:p-4 bg-stone-950/40 overflow-y-auto history-scroll space-y-4 min-h-0 ${
+              activeTab === 'animations' ? 'flex flex-col flex-1' : 'hidden lg:block'
             }`}
           >
             {/* Animation Roles */}
@@ -409,10 +416,14 @@ export function CharacterInspectorModal({ customization, onClose }: CharacterIns
                   Raw GLB Clips ({availableClips.length})
                 </div>
                 <select
+                  aria-label="Raw GLB animation clip"
                   value={selectedClipName}
-                  onChange={(e) => handleSelectClip(e.target.value)}
+                  onChange={(e) => {
+                    if (e.target.value) handleSelectClip(e.target.value);
+                  }}
                   className="w-full bg-stone-900 border border-stone-700 rounded-lg px-2.5 py-1.5 text-xs text-stone-200 focus:border-amber-400 outline-none cursor-pointer"
                 >
+                  <option value="">Choose raw clip...</option>
                   {availableClips.map((clip) => (
                     <option key={clip} value={clip}>
                       {clip}

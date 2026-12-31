@@ -48,6 +48,7 @@
         "guestRating": { "type": "number", "minimum": 100, "maximum": 4000 },
         "whiteRating": { "type": "number", "minimum": 100, "maximum": 4000 },
         "blackRating": { "type": "number", "minimum": 100, "maximum": 4000 },
+        "matchmaking": { "type": "boolean" },
         "createdAt": { "type": "timestamp" },
         "updatedAt": { "type": "timestamp" },
         "lastTurnAt": { "type": "timestamp" }
@@ -85,21 +86,35 @@
       "type": "object",
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "username": { "type": "string", "minLength": 2, "maxLength": 24 },
-        "email": { "type": "string", "maxLength": 128 },
+        "username": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9 _-]{0,22}[A-Za-z0-9])$",
+          "minLength": 2,
+          "maxLength": 24
+        },
+        "usernameKey": {
+          "type": "string",
+          "pattern": "^[a-z0-9](?:[a-z0-9_-]{0,22}[a-z0-9])$",
+          "minLength": 2,
+          "maxLength": 24
+        },
         "rating": { "type": "number", "minimum": 100, "maximum": 4000 },
         "peakRating": { "type": "number", "minimum": 100, "maximum": 4000 },
         "wins": { "type": "number", "minimum": 0, "maximum": 100000 },
         "losses": { "type": "number", "minimum": 0, "maximum": 100000 },
         "draws": { "type": "number", "minimum": 0, "maximum": 100000 },
         "totalMatches": { "type": "number", "minimum": 0, "maximum": 100000 },
+        "winStreak": { "type": "number", "minimum": 0, "maximum": 100000 },
+        "bestWinStreak": { "type": "number", "minimum": 0, "maximum": 100000 },
+        "lastRatedRoomCode": { "type": "string", "maxLength": 6 },
+        "lastMoveCount": { "type": "number", "minimum": 0, "maximum": 1000 },
         "updatedAt": { "type": "timestamp" }
       },
       "required": ["uid", "username", "rating", "peakRating", "wins", "losses", "draws", "totalMatches", "updatedAt"]
     },
     "Username": {
       "title": "Username Claim Document",
-      "description": "Unique username claim mapping lowercase username to user UID.",
+      "description": "Unique username claim mapping normalized lowercase username key to user UID.",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128 },

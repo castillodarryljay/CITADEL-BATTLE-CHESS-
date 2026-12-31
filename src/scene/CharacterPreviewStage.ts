@@ -49,6 +49,7 @@ export class CharacterPreviewStage {
   private vfx: BattleVFX;
   private currentPiece: PieceInstance | null = null;
   private currentModelUrl = '';
+  private currentRingPaletteId: CustomizationSettings['ringPaletteId'];
   private currentRole: AnimationRole | 'raw' = 'idle';
   private animPlaying = true;
   private animSpeed = 1;
@@ -59,6 +60,9 @@ export class CharacterPreviewStage {
   private lastTime = performance.now();
   private totalElapsed = 0;
   private resizeObserver: ResizeObserver;
+  private onOrientationChange = () => {
+    window.setTimeout(() => this.handleResize(), 60);
+  };
   private onContextLost = (e: Event) => {
     e.preventDefault();
   };
@@ -94,9 +98,10 @@ export class CharacterPreviewStage {
     const arena = getArenaTheme(customization.arenaThemeId);
     const board = getBoardTheme(customization.boardThemeId);
     const ring = getRingPalette(customization.ringPaletteId);
+    this.currentRingPaletteId = customization.ringPaletteId;
 
     this.scene.background = new THREE.Color(arena.background);
-    this.scene.fog = new THREE.FogExp2(arena.background, 0.055);
+    this.scene.fog = new THREE.FogExp2(arena.background, 0.145);
 
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
@@ -114,7 +119,7 @@ export class CharacterPreviewStage {
     this.controls.enablePan = true;
     this.controls.screenSpacePanning = true;
     this.controls.minDistance = 1.65;
-    this.controls.maxDistance = 6.2;
+    this.controls.maxDistance = 8.5;
     this.controls.minPolarAngle = 0.15;
     this.controls.maxPolarAngle = Math.PI * 0.49;
     this.controls.minAzimuthAngle = -Infinity;
@@ -155,7 +160,7 @@ export class CharacterPreviewStage {
       metalness: 0.04,
       envMapIntensity: 0.16,
     });
-    const floorGeo = new THREE.CircleGeometry(14, 48);
+    const floorGeo = new THREE.PlaneGeometry(40, 40);
     this.floorMesh = new THREE.Mesh(floorGeo, this.floorMat);
     this.floorMesh.rotation.x = -Math.PI / 2;
     this.floorMesh.position.y = -0.14;
@@ -224,6 +229,7 @@ export class CharacterPreviewStage {
 
     this.resizeObserver = new ResizeObserver(() => this.handleResize());
     this.resizeObserver.observe(container);
+    window.addEventListener('orientationchange', this.onOrientationChange);
 
     this.lastTime = performance.now();
     this.tick();
@@ -233,13 +239,14 @@ export class CharacterPreviewStage {
     color: PieceColor,
     unit: PreviewUnitKind,
     customization: CustomizationSettings,
-  ): { availableClips: string[]; modelUrl: string; label: string } {
+  ): { availableClips: string[]; activeClipName: string; modelUrl: string; label: string } {
     if (this.currentPiece) {
       this.scene.remove(this.currentPiece.root);
       this.currentPiece.dispose();
       this.currentPiece = null;
     }
 
+    this.currentRingPaletteId = customization.ringPaletteId;
     const ring = getRingPalette(customization.ringPaletteId)[color];
     this.pedestalRingMat.color.setHex(ring.ringHex);
     this.pedestalRingMat.emissive.setHex(ring.ringEmissive);
@@ -258,11 +265,18 @@ export class CharacterPreviewStage {
     this.scene.add(piece.root);
     this.currentPiece = piece;
     this.currentRole = 'idle';
+    let activeClipName = '';
+    if (piece.mixer) {
+      const idleAction = sharedModelLibrary.playRole(piece, 'idle', 0, this.animSpeed, true);
+      activeClipName = idleAction?.getClip().name ?? '';
+      piece.mixer.update(0.05);
+    }
 
     // Frame vertically centered based on unit height (mounted Knight / Kings slightly taller)
     const isMounted = Boolean(piece.mount);
     const isTall = specType === 'k' || specType === 'q';
     this.controls.target.set(0, isMounted ? 0.85 : isTall ? 0.78 : 0.65, 0);
+    this.fitCameraForAspect(isMounted);
     this.controls.update();
 
     const availableClips = piece.mixer ? sharedModelLibrary.getAvailableClips(spec.url) : [];
@@ -273,7 +287,7 @@ export class CharacterPreviewStage {
           : 'Dama Fighter'
         : spec.label;
 
-    return { availableClips, modelUrl: spec.url, label };
+    return { availableClips, activeClipName, modelUrl: spec.url, label };
   }
 
   playRole(role: AnimationRole): string | null {
@@ -317,7 +331,7 @@ export class CharacterPreviewStage {
 
   private spawnRoleVfx(role: AnimationRole) {
     if (!this.currentPiece || this.isSoftwareGl) return;
-    const color = getRingPalette('cobalt_crimson')[this.currentPiece.color].spellHex;
+    const color = getRingPalette(this.currentRingPaletteId)[this.currentPiece.color].spellHex;
     if (role === 'spell') {
       this.vfx.spawnSpellBurst(new THREE.Vector3(0, 0.3, 0), color, 18);
     } else if (role === 'melee' || role === 'spin' || role === 'dual') {
@@ -325,6 +339,16 @@ export class CharacterPreviewStage {
     } else if (role === 'cheer') {
       this.vfx.spawnSparks(new THREE.Vector3(0, 0.85, 0), 12, color);
     }
+  }
+
+  private fitCameraForAspect(isMounted: boolean) {
+    const aspect = this.camera.aspect || 1;
+    // Scale camera distance smoothly using inverse aspect on narrow portrait viewports
+    // so full pedestal ring and outstretched weapon arms remain comfortably inside frame.
+    const aspectScale = aspect < 1.15 ? Math.min(2.05, 1.18 / Math.max(0.5, aspect)) : 1.04;
+    const baseDist = isMounted ? 1.18 : 1;
+    const factor = aspectScale * baseDist;
+    this.camera.position.set(1.75 * factor, 1.45 * factor, 2.75 * factor);
   }
 
   setAnimPlaying(playing: boolean) {
@@ -345,18 +369,23 @@ export class CharacterPreviewStage {
 
   resetCamera() {
     const isMounted = Boolean(this.currentPiece?.mount);
-    this.camera.position.set(isMounted ? 2.1 : 1.75, isMounted ? 1.65 : 1.45, isMounted ? 3.1 : 2.75);
-    this.controls.target.set(0, isMounted ? 0.85 : 0.7, 0);
+    this.fitCameraForAspect(isMounted);
+    this.controls.target.set(0, isMounted ? 0.85 : 0.72, 0);
     this.controls.update();
   }
 
   private handleResize() {
     if (this.disposed) return;
-    const width = Math.max(1, this.container.clientWidth);
-    const height = Math.max(1, this.container.clientHeight);
+    const width = this.container.clientWidth;
+    const height = this.container.clientHeight;
+    if (width <= 1 || height <= 1) return;
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height);
+    if (this.currentPiece) {
+      this.fitCameraForAspect(Boolean(this.currentPiece.mount));
+      this.controls.update();
+    }
     this.renderer.render(this.scene, this.camera);
   }
 
@@ -397,7 +426,9 @@ export class CharacterPreviewStage {
 
     this.vfx.update(rawDt);
     this.controls.update();
-    this.renderer.render(this.scene, this.camera);
+    if (this.container.clientWidth > 1 && this.container.clientHeight > 1) {
+      this.renderer.render(this.scene, this.camera);
+    }
 
     if (this.isSoftwareGl) {
       this.afterDraw(this.tick);
@@ -435,6 +466,7 @@ export class CharacterPreviewStage {
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
     this.resizeObserver.disconnect();
+    window.removeEventListener('orientationchange', this.onOrientationChange);
     const canvas = this.renderer.domElement;
     canvas.removeEventListener('webglcontextlost', this.onContextLost, false);
     if (this.currentPiece) {
