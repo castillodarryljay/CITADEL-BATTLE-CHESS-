@@ -13,16 +13,8 @@ export function PWAInstallButton({ variant = 'title' }: PWAInstallButtonProps) {
 
   if (isInstalled || !canInstall) return null;
 
-  const handleClick = async () => {
-    if (hasNativePrompt) {
-      await promptInstall();
-    } else {
-      // Try triggering browser install if supported or show instructions
-      const success = await promptInstall();
-      if (!success) {
-        setShowGuide(true);
-      }
-    }
+  const handleClick = () => {
+    setShowGuide(true);
   };
 
   return (
