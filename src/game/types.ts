@@ -129,6 +129,10 @@ export interface FirebaseRoomDoc {
   lastEmoteFrom?: string;
   lastEmoteId?: string;
   lastEmoteNonce?: number;
+  hostRating?: number;
+  guestRating?: number;
+  whiteRating?: number;
+  blackRating?: number;
   createdAt?: unknown;
   updatedAt?: unknown;
   lastTurnAt?: unknown;

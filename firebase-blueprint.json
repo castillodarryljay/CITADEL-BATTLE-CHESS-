@@ -44,6 +44,10 @@
         "lastEmoteFrom": { "type": "string", "maxLength": 128 },
         "lastEmoteId": { "type": "string", "maxLength": 24 },
         "lastEmoteNonce": { "type": "number", "minimum": 0 },
+        "hostRating": { "type": "number", "minimum": 100, "maximum": 4000 },
+        "guestRating": { "type": "number", "minimum": 100, "maximum": 4000 },
+        "whiteRating": { "type": "number", "minimum": 100, "maximum": 4000 },
+        "blackRating": { "type": "number", "minimum": 100, "maximum": 4000 },
         "createdAt": { "type": "timestamp" },
         "updatedAt": { "type": "timestamp" },
         "lastTurnAt": { "type": "timestamp" }
@@ -74,12 +78,48 @@
         "updatedAt",
         "lastTurnAt"
       ]
+    },
+    "UserProfile": {
+      "title": "Player Commander Profile",
+      "description": "User online profile storing unique username, official chess Elo rating, match stats and peak points.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "username": { "type": "string", "minLength": 2, "maxLength": 24 },
+        "email": { "type": "string", "maxLength": 128 },
+        "rating": { "type": "number", "minimum": 100, "maximum": 4000 },
+        "peakRating": { "type": "number", "minimum": 100, "maximum": 4000 },
+        "wins": { "type": "number", "minimum": 0, "maximum": 100000 },
+        "losses": { "type": "number", "minimum": 0, "maximum": 100000 },
+        "draws": { "type": "number", "minimum": 0, "maximum": 100000 },
+        "totalMatches": { "type": "number", "minimum": 0, "maximum": 100000 },
+        "updatedAt": { "type": "timestamp" }
+      },
+      "required": ["uid", "username", "rating", "peakRating", "wins", "losses", "draws", "totalMatches", "updatedAt"]
+    },
+    "Username": {
+      "title": "Username Claim Document",
+      "description": "Unique username claim mapping lowercase username to user UID.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "timestamp" }
+      },
+      "required": ["uid", "updatedAt"]
     }
   },
   "firestore": {
     "/rooms/{roomCode}": {
       "schema": { "$ref": "#/entities/Room" },
-      "description": "Online PvP match rooms indexed by 6-character uppercase room code. Waiting rooms are queryable for Quick Match; active/ended rooms are restricted to their two participants."
+      "description": "Online PvP match rooms indexed by 6-character uppercase room code. Waiting rooms are queryable for Find Battle / Matchmaking; active/ended rooms are restricted to their two participants."
+    },
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Player commander profiles storing Elo rating points, battle statistics and unique display username."
+    },
+    "/usernames/{username}": {
+      "schema": { "$ref": "#/entities/Username" },
+      "description": "Lowercase username reservation records ensuring no two users have duplicate usernames."
     }
   }
 }

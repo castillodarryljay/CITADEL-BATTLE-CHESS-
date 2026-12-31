@@ -70,7 +70,11 @@ service cloud.firestore {
         && (!('lastPromotion' in data) || (data.lastPromotion is string && data.lastPromotion.size() <= 4))
         && (!('lastEmoteFrom' in data) || (data.lastEmoteFrom is string && data.lastEmoteFrom.size() <= 128))
         && (!('lastEmoteId' in data) || (data.lastEmoteId is string && data.lastEmoteId.size() <= 24))
-        && (!('lastEmoteNonce' in data) || (data.lastEmoteNonce is number && data.lastEmoteNonce >= 0));
+        && (!('lastEmoteNonce' in data) || (data.lastEmoteNonce is number && data.lastEmoteNonce >= 0))
+        && (!('hostRating' in data) || (data.hostRating is number && data.hostRating >= 100 && data.hostRating <= 4000))
+        && (!('guestRating' in data) || (data.guestRating is number && data.guestRating >= 100 && data.guestRating <= 4000))
+        && (!('whiteRating' in data) || (data.whiteRating is number && data.whiteRating >= 100 && data.whiteRating <= 4000))
+        && (!('blackRating' in data) || (data.blackRating is number && data.blackRating >= 100 && data.blackRating <= 4000));
     }
 
     function isImmutablePreserved() {
@@ -103,7 +107,7 @@ service cloud.firestore {
         && incoming().guestName.size() > 0 && incoming().guestName.size() <= 24
         && incoming().updatedAt == request.time
         && incoming().lastTurnAt == request.time
-        && changed.hasOnly(['guestUid', 'guestName', 'blackUid', 'status', 'updatedAt', 'lastTurnAt']);
+        && changed.hasOnly(['guestUid', 'guestName', 'blackUid', 'status', 'guestRating', 'blackRating', 'whiteRating', 'updatedAt', 'lastTurnAt']);
     }
 
     function isMoveAction() {
@@ -273,6 +277,42 @@ service cloud.firestore {
       allow delete: if isSignedIn()
         && existing().hostUid == request.auth.uid
         && existing().status == 'waiting';
+    }
+
+    function isValidUserProfile(data, uid) {
+      return data.uid == uid
+        && data.username is string && data.username.size() >= 2 && data.username.size() <= 24
+        && (!('email' in data) || (data.email is string && data.email.size() <= 128))
+        && data.rating is number && data.rating >= 100 && data.rating <= 4000
+        && data.peakRating is number && data.peakRating >= 100 && data.peakRating <= 4000
+        && data.wins is number && data.wins >= 0 && data.wins <= 100000
+        && data.losses is number && data.losses >= 0 && data.losses <= 100000
+        && data.draws is number && data.draws >= 0 && data.draws <= 100000
+        && data.totalMatches is number && data.totalMatches >= 0 && data.totalMatches <= 100000
+        && data.updatedAt is timestamp;
+    }
+
+    match /users/{userId} {
+      allow get: if isSignedIn();
+      allow list: if isSignedIn();
+      allow create, update: if isSignedIn()
+        && request.auth.uid == userId
+        && isValidUserProfile(request.resource.data, userId);
+    }
+
+    match /usernames/{username} {
+      allow get: if isSignedIn();
+      allow create: if isSignedIn()
+        && username.size() >= 2 && username.size() <= 24
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.updatedAt is timestamp;
+      allow update: if isSignedIn()
+        && username.size() >= 2 && username.size() <= 24
+        && resource.data.uid == request.auth.uid
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.updatedAt is timestamp;
+      allow delete: if isSignedIn()
+        && resource.data.uid == request.auth.uid;
     }
   }
 }

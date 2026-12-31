@@ -16,6 +16,7 @@ import {
   Settings,
   Smile,
   Swords,
+  Trophy,
   Undo2,
   Users,
   Volume2,
@@ -54,8 +55,10 @@ import {
   commitRoomMove,
   createOnlineRoom,
   deleteWaitingRoom,
+  findBattleMatchmaking,
   findOrCreateQuickMatch,
   getInitialStateStrForVariant,
+  getUserFullProfile,
   getUserProfile,
   joinOnlineRoom,
   offerRoomDraw,
@@ -65,8 +68,15 @@ import {
   sendRoomEmote,
   subscribeToRoom,
   timestampToMs,
+  updateUserRatingOnMatchEnd,
   verifyAndSaveUsername,
 } from './game/firebaseRoomService';
+import {
+  getRankTier,
+  loadLocalProfile,
+  saveLocalProfile,
+  type UserProfileData,
+} from './game/eloRating';
 import { DEFAULT_CUSTOMIZATION, getArmyPreset, getRingPalette } from './game/themes';
 import {
   PRESET_EMOTES,
@@ -91,6 +101,7 @@ import { GameOverModal, PromotionModal, SettingsModal } from './components/GameM
 import { LoadingOverlay } from './components/LoadingOverlay';
 import { MultiplayerModal } from './components/MultiplayerModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { ProfileModal } from './components/ProfileModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { PieceGlyph, TitleEmblem } from './components/TitleEmblem';
 import { UpdatePrompt } from './components/UpdatePrompt';
@@ -200,7 +211,12 @@ export default function App() {
   const [showInspector, setShowInspector] = useState(false);
   const [showEmotes, setShowEmotes] = useState(false);
   const [showMultiplayer, setShowMultiplayer] = useState(false);
+  const [showProfile, setShowProfile] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+
+  // Profile & Battle Points (Elo) state
+  const [userProfile, setUserProfile] = useState<UserProfileData>(loadLocalProfile);
+  const [lastRatingDelta, setLastRatingDelta] = useState<{ delta: number; newRating: number } | null>(null);
 
   // Firebase Auth & Online PvP state
   const [authUser, setAuthUser] = useState<User | null>(null);
@@ -215,6 +231,9 @@ export default function App() {
   const [timeControl, setTimeControl] = useState<TimeControlSeconds>(300);
   const [onlineBusy, setOnlineBusy] = useState(false);
   const [quickMatchSearching, setQuickMatchSearching] = useState(false);
+  const [searchSeconds, setSearchSeconds] = useState(0);
+  const [searchWindow, setSearchWindow] = useState(150);
+  const searchTimerRef = useRef<number | null>(null);
   const [onlineError, setOnlineError] = useState<string | null>(null);
   const [onlineRoom, setOnlineRoom] = useState<FirebaseRoomDoc | null>(null);
   const [liveClocks, setLiveClocks] = useState<{ w: number; b: number }>({ w: 300, b: 300 });
@@ -297,11 +316,29 @@ export default function App() {
     const unsub = onAuthStateChanged(auth, async (user) => {
       setAuthUser(user);
       if (user) {
-        const savedName = await getUserProfile(user.uid);
-        if (savedName) {
-          setNickname(savedName);
-        } else if (user.displayName) {
-          setNickname((prev) => (prev === 'Commander' ? user.displayName!.slice(0, 20) : prev));
+        try {
+          const fullProf = await getUserFullProfile(user.uid);
+          if (fullProf) {
+            setUserProfile(fullProf);
+            setNickname(fullProf.username);
+            saveLocalProfile(fullProf);
+          } else {
+            const savedName = await getUserProfile(user.uid);
+            const initialName = savedName || (user.displayName ? user.displayName.slice(0, 20) : 'Commander');
+            setNickname(initialName);
+            setUserProfile((prev) => {
+              const updated = {
+                ...prev,
+                uid: user.uid,
+                username: initialName,
+                email: user.email || '',
+              };
+              saveLocalProfile(updated);
+              return updated;
+            });
+          }
+        } catch {
+          // Fallback to local profile on error
         }
       }
       if (user && pendingRoomJoinRef.current) {
@@ -316,6 +353,7 @@ export default function App() {
       clearTimeout(noticeTimerRef.current);
       clearTimeout(emoteTimerRef.current);
       clearTimeout(aiTimerRef.current);
+      if (searchTimerRef.current) clearInterval(searchTimerRef.current);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -480,6 +518,7 @@ export default function App() {
 
           if (isFirstSync || isRematchReset) {
             lastProcessedMoveCountRef.current = room.moveCount;
+            setLastRatingDelta(null);
             setScreen('playing');
             setShowMultiplayer(false);
             setQuickMatchSearching(false);
@@ -531,6 +570,30 @@ export default function App() {
             const parsedOutcome = parseOnlineOutcome(room);
             const ctrl = controllerRef.current;
 
+            const onOnlineGameOver = () => {
+              if (parsedOutcome) {
+                setOutcome(parsedOutcome);
+                ctrl?.playGameOverCelebration(parsedOutcome.winner);
+                soundEngine.playVictory();
+                if (uid) {
+                  void updateUserRatingOnMatchEnd(uid, room).then((res) => {
+                    if (res) {
+                      setLastRatingDelta({ delta: res.delta, newRating: res.newRating });
+                      setUserProfile((prev) => ({
+                        ...prev,
+                        rating: res.newRating,
+                        peakRating: Math.max(prev.peakRating, res.newRating),
+                        totalMatches: prev.totalMatches + 1,
+                        wins: prev.wins + (parsedOutcome.winner === myColor ? 1 : 0),
+                        losses: prev.losses + (parsedOutcome.winner !== 'draw' && parsedOutcome.winner !== myColor ? 1 : 0),
+                        draws: prev.draws + (parsedOutcome.winner === 'draw' ? 1 : 0),
+                      }));
+                    }
+                  });
+                }
+              }
+            };
+
             if (room.gameVariant === 'dama') {
               const parsed = deserializeDamaState(room.stateStr);
               damaRef.current = parsed;
@@ -542,15 +605,13 @@ export default function App() {
                   boardAfter,
                   () => {
                     if (parsedOutcome) {
-                      setOutcome(parsedOutcome);
-                      ctrl.playGameOverCelebration(parsedOutcome.winner);
-                      soundEngine.playVictory();
+                      onOnlineGameOver();
                     }
                   },
                   undefined,
                 );
               } else if (parsedOutcome) {
-                setOutcome(parsedOutcome);
+                onOnlineGameOver();
               }
             } else {
               chessRef.current.load(room.stateStr);
@@ -562,9 +623,7 @@ export default function App() {
                   boardAfter,
                   () => {
                     if (parsedOutcome) {
-                      setOutcome(parsedOutcome);
-                      ctrl.playGameOverCelebration(parsedOutcome.winner);
-                      soundEngine.playVictory();
+                      onOnlineGameOver();
                     } else if (chessRef.current.isCheck()) {
                       soundEngine.playCheck();
                     }
@@ -572,11 +631,28 @@ export default function App() {
                   undefined,
                 );
               } else if (parsedOutcome) {
-                setOutcome(parsedOutcome);
+                onOnlineGameOver();
               }
             }
           } else if (room.status === 'ended') {
-            setOutcome(parseOnlineOutcome(room));
+            const parsedOutcome = parseOnlineOutcome(room);
+            setOutcome(parsedOutcome);
+            if (uid && parsedOutcome) {
+              void updateUserRatingOnMatchEnd(uid, room).then((res) => {
+                if (res) {
+                  setLastRatingDelta({ delta: res.delta, newRating: res.newRating });
+                  setUserProfile((prev) => ({
+                    ...prev,
+                    rating: res.newRating,
+                    peakRating: Math.max(prev.peakRating, res.newRating),
+                    totalMatches: prev.totalMatches + 1,
+                    wins: prev.wins + (parsedOutcome.winner === myColor ? 1 : 0),
+                    losses: prev.losses + (parsedOutcome.winner !== 'draw' && parsedOutcome.winner !== myColor ? 1 : 0),
+                    draws: prev.draws + (parsedOutcome.winner === 'draw' ? 1 : 0),
+                  }));
+                }
+              });
+            }
           }
         },
         () => {
@@ -615,15 +691,35 @@ export default function App() {
     await signOut(auth);
   };
 
-  const handleSaveUsername = async () => {
+  const handleSaveUsername = async (customName?: string) => {
+    const targetName = (customName ?? nickname).trim();
+    if (!targetName) return;
     setOnlineError(null);
     setOnlineBusy(true);
     try {
-      const savedName = await verifyAndSaveUsername(nickname);
-      setNickname(savedName);
-      flashNotice(`Username updated to "${savedName}"!`);
+      if (authUser) {
+        const savedName = await verifyAndSaveUsername(targetName);
+        setNickname(savedName);
+        setUserProfile((prev) => {
+          const updated = { ...prev, username: savedName };
+          saveLocalProfile(updated);
+          return updated;
+        });
+        flashNotice(`Username claimed and updated to "${savedName}"!`);
+      } else {
+        const safeName = targetName.slice(0, 20) || 'Commander';
+        setNickname(safeName);
+        setUserProfile((prev) => {
+          const updated = { ...prev, username: safeName };
+          saveLocalProfile(updated);
+          return updated;
+        });
+        flashNotice(`Commander name set to "${safeName}"!`);
+      }
     } catch (err) {
-      setOnlineError(err instanceof Error ? err.message : 'Could not save username.');
+      const msg = err instanceof Error ? err.message : 'Could not save username.';
+      setOnlineError(msg);
+      throw err;
     } finally {
       setOnlineBusy(false);
     }
@@ -633,7 +729,7 @@ export default function App() {
     setOnlineBusy(true);
     setOnlineError(null);
     try {
-      const code = await createOnlineRoom(nickname, gameVariant, timeControl);
+      const code = await createOnlineRoom(nickname, gameVariant, timeControl, userProfile.rating);
       attachToRoom(code);
     } catch (err) {
       setOnlineError(err instanceof Error ? err.message : 'Could not create room.');
@@ -652,7 +748,7 @@ export default function App() {
     setOnlineBusy(true);
     setOnlineError(null);
     try {
-      const room = await joinOnlineRoom(code, nickname);
+      const room = await joinOnlineRoom(code, nickname, userProfile.rating);
       attachToRoom(room.roomCode);
     } catch (err) {
       setOnlineError(err instanceof Error ? err.message : 'Could not join room.');
@@ -662,18 +758,64 @@ export default function App() {
   };
 
   const handleQuickMatch = async () => {
+    if (!auth.currentUser) {
+      setShowMultiplayer(true);
+      setOnlineError('Sign in with Google first to find an online battle.');
+      return;
+    }
     setOnlineBusy(true);
     setOnlineError(null);
+    setSearchSeconds(0);
+    setSearchWindow(150);
     try {
-      const result = await findOrCreateQuickMatch(nickname, gameVariant, timeControl);
-      if (result.created) setQuickMatchSearching(true);
+      const result = await findBattleMatchmaking(
+        nickname,
+        userProfile.rating,
+        gameVariant,
+        timeControl,
+        150,
+      );
+      if (result.created) {
+        setQuickMatchSearching(true);
+      }
       attachToRoom(result.roomCode);
     } catch (err) {
-      setOnlineError(err instanceof Error ? err.message : 'Quick match failed.');
+      setOnlineError(err instanceof Error ? err.message : 'Battle matchmaking failed.');
+      setQuickMatchSearching(false);
     } finally {
       setOnlineBusy(false);
     }
   };
+
+  // Matchmaking search window expansion over time
+  useEffect(() => {
+    if (!quickMatchSearching) {
+      if (searchTimerRef.current) {
+        window.clearInterval(searchTimerRef.current);
+        searchTimerRef.current = null;
+      }
+      setSearchSeconds(0);
+      setSearchWindow(150);
+      return;
+    }
+
+    const interval = window.setInterval(() => {
+      setSearchSeconds((prev) => {
+        const next = prev + 1;
+        if (next >= 12) setSearchWindow(500);
+        else if (next >= 8) setSearchWindow(350);
+        else if (next >= 4) setSearchWindow(250);
+        else setSearchWindow(150);
+        return next;
+      });
+    }, 1000);
+    searchTimerRef.current = interval;
+
+    return () => {
+      window.clearInterval(interval);
+      searchTimerRef.current = null;
+    };
+  }, [quickMatchSearching]);
 
   // AI Web Worker initialization (for Chess variants)
   useEffect(() => {
@@ -1152,7 +1294,8 @@ export default function App() {
         controllerRef.current?.resetCamera();
       }
       if (e.key === 'Escape') {
-        if (showCustomize) setShowCustomize(false);
+        if (showProfile) setShowProfile(false);
+        else if (showCustomize) setShowCustomize(false);
         else if (showInspector) setShowInspector(false);
         else if (showSettings) setShowSettings(false);
         else if (showMultiplayer) setShowMultiplayer(false);
@@ -1163,7 +1306,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [screen, showMultiplayer, showSettings, showCustomize, showHistory, showEmotes, selectedSquare, startLocalGame]);
+  }, [screen, showProfile, showMultiplayer, showSettings, showCustomize, showHistory, showEmotes, selectedSquare, startLocalGame]);
 
   const handleUndo = () => {
     if (mode === 'online' || animating || aiThinking) return;
@@ -1240,6 +1383,7 @@ export default function App() {
 
   const handleRestart = () => {
     if (mode === 'online') return;
+    setLastRatingDelta(null);
     startLocalGame(mode === 'ai' ? 'ai' : 'local', aiDifficulty, true, gameVariant);
   };
 
@@ -1250,6 +1394,7 @@ export default function App() {
     setAiThinking(false);
     setOnlineRoom(null);
     setOutcome(null);
+    setLastRatingDelta(null);
     setSelectedSquare(null);
     setShowHistory(false);
     setShowEmotes(false);
@@ -1342,8 +1487,28 @@ export default function App() {
       {/* TITLE SCREEN OVERLAY */}
       {screen === 'title' && modelsLoaded && !loadError && (
         <div className="fixed inset-0 z-20 safe-hud flex flex-col items-center justify-between pointer-events-none">
-          <div className="flex flex-col items-center pt-1 sm:pt-3">
+          <div className="flex flex-col items-center pt-1 sm:pt-3 gap-2">
             <TitleEmblem />
+            <button
+              type="button"
+              onClick={() => setShowProfile(true)}
+              className="panel-stone rounded-full py-1.5 px-3.5 flex items-center gap-2 border border-amber-500/35 hover:border-amber-400 bg-stone-950/85 hover:bg-stone-900 transition-all pointer-events-auto cursor-pointer shadow-md group"
+              aria-label="Commander Profile & Elo Battle Points"
+              title="View Commander Profile, Elo Points, Rank & Match History"
+            >
+              <span className="text-base group-hover:scale-110 transition-transform">
+                {getRankTier(userProfile.rating).badge}
+              </span>
+              <span className="font-display text-xs font-bold text-amber-200 truncate max-w-[130px]">
+                {userProfile.username}
+              </span>
+              <span className="text-[11px] font-bold text-amber-400 font-mono">
+                {userProfile.rating.toLocaleString()} PTS
+              </span>
+              <span className={`text-[10px] font-semibold hidden sm:inline ${getRankTier(userProfile.rating).color}`}>
+                · {getRankTier(userProfile.rating).name}
+              </span>
+            </button>
           </div>
 
           <div className="flex flex-col items-center gap-2 w-full max-w-md pointer-events-auto">
@@ -1537,6 +1702,19 @@ export default function App() {
                   className="panel-stone-subtle w-9 h-9 rounded-lg flex items-center justify-center text-stone-200 hover:text-amber-200 cursor-pointer"
                 >
                   {settings.muted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+                </button>
+                <button
+                  type="button"
+                  tabIndex={-1}
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    setShowProfile(true);
+                  }}
+                  aria-label="Commander profile & battle points"
+                  title={`Commander Profile (${userProfile.rating} PTS)`}
+                  className="panel-stone-subtle w-9 h-9 rounded-lg flex items-center justify-center text-amber-300 hover:text-amber-100 cursor-pointer"
+                >
+                  <Trophy className="w-4 h-4" />
                 </button>
                 <button
                   type="button"
@@ -1852,6 +2030,11 @@ export default function App() {
         <MultiplayerModal
           nickname={nickname}
           onNicknameChange={setNickname}
+          userRating={userProfile.rating}
+          onOpenProfile={() => {
+            setShowMultiplayer(false);
+            setShowProfile(true);
+          }}
           gameVariant={gameVariant}
           onGameVariantChange={setGameVariant}
           timeControl={timeControl}
@@ -1863,12 +2046,15 @@ export default function App() {
           onSaveUsername={() => void handleSaveUsername()}
           waitingRoomCode={onlineRoom?.status === 'waiting' && !quickMatchSearching ? onlineRoom.roomCode : null}
           quickMatchSearching={quickMatchSearching}
+          searchSeconds={searchSeconds}
+          searchWindow={searchWindow}
           busy={onlineBusy}
           error={onlineError}
           onCreateRoom={() => void handleCreateOnlineRoom()}
           onJoinRoom={(code) => void handleJoinOnlineRoom(code)}
           onQuickMatch={() => void handleQuickMatch()}
           onCancelQuickMatch={() => {
+            setQuickMatchSearching(false);
             detachRoom(true);
             setOnlineRoom(null);
           }}
@@ -1877,6 +2063,21 @@ export default function App() {
             setOnlineRoom(null);
           }}
           onClose={() => setShowMultiplayer(false)}
+        />
+      )}
+
+      {showProfile && (
+        <ProfileModal
+          userProfile={userProfile}
+          userEmail={authUser?.email ?? null}
+          onUpdateUsername={async (newName) => {
+            await handleSaveUsername(newName);
+          }}
+          onSignIn={() => {
+            setShowProfile(false);
+            void handleSignIn();
+          }}
+          onClose={() => setShowProfile(false)}
         />
       )}
 
@@ -1890,6 +2091,9 @@ export default function App() {
           rematchVotes={rematchVotedColors}
           whiteLabel={isDama ? 'Player 1' : armyPreset.whiteLabel}
           blackLabel={isDama ? 'Player 2' : armyPreset.blackLabel}
+          ratingDelta={lastRatingDelta?.delta}
+          newRating={lastRatingDelta?.newRating}
+          onOpenProfile={() => setShowProfile(true)}
           onRestart={handleRestart}
           onRematch={() => {
             if (onlineRoom) void requestRoomRematch(onlineRoom);

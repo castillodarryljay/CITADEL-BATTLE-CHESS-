@@ -1,4 +1,4 @@
-import { Crown, Palette, RotateCcw, Swords, X } from 'lucide-react';
+import { Award, Crown, Palette, RotateCcw, Swords, X } from 'lucide-react';
 import type {
   GameMode,
   GameOutcome,
@@ -178,6 +178,9 @@ export function GameOverModal({
   captureCount = 0,
   whiteLabel = 'Adventurers',
   blackLabel = 'Skeletons',
+  ratingDelta,
+  newRating,
+  onOpenProfile,
   onRestart,
   onRematch,
   onTitle,
@@ -190,6 +193,9 @@ export function GameOverModal({
   captureCount?: number;
   whiteLabel?: string;
   blackLabel?: string;
+  ratingDelta?: number;
+  newRating?: number;
+  onOpenProfile?: () => void;
   onRestart: () => void;
   onRematch: () => void;
   onTitle: () => void;
@@ -278,6 +284,42 @@ export function GameOverModal({
             <div className="font-display text-sm font-bold text-stone-100 capitalize pt-1">{mode}</div>
           </div>
         </div>
+
+        {ratingDelta !== undefined && (
+          <div className="rounded-xl bg-amber-950/40 border border-amber-500/30 p-2.5 text-center space-y-1">
+            <div className="flex items-center justify-center gap-1.5 text-[10px] uppercase font-bold tracking-wider text-amber-300">
+              <Award className="w-3.5 h-3.5 text-amber-400" />
+              <span>Online Battle Points</span>
+            </div>
+            <div className="flex items-center justify-center gap-2">
+              <span
+                className={`font-display text-xl font-extrabold ${
+                  ratingDelta > 0
+                    ? 'text-emerald-400'
+                    : ratingDelta < 0
+                      ? 'text-red-400'
+                      : 'text-stone-300'
+                }`}
+              >
+                {ratingDelta > 0 ? `+${ratingDelta}` : ratingDelta} PTS
+              </span>
+              {newRating !== undefined && (
+                <span className="text-xs text-stone-300 font-semibold">
+                  (Total: {newRating.toLocaleString()} PTS)
+                </span>
+              )}
+            </div>
+            {onOpenProfile && (
+              <button
+                type="button"
+                onClick={onOpenProfile}
+                className="text-[11px] text-amber-300 hover:text-amber-200 underline font-medium cursor-pointer pt-0.5"
+              >
+                View Profile &amp; Rating Progress →
+              </button>
+            )}
+          </div>
+        )}
 
         <div className="flex flex-col gap-2">
           {mode === 'online' ? (

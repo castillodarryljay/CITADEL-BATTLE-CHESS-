@@ -7,6 +7,7 @@ import {
   getDocs,
   limit,
   onSnapshot,
+  orderBy,
   query,
   serverTimestamp,
   setDoc,
@@ -18,6 +19,15 @@ import {
 import { auth, db, handleFirestoreError, OperationType } from '../firebase';
 import { generateChess960Fen } from './chessVariants';
 import { createInitialDamaState, serializeDamaState } from './damaEngine';
+import {
+  calculateEloDelta,
+  getRankTier,
+  loadLocalMatchHistory,
+  saveLocalMatchHistory,
+  type MatchHistoryEntry,
+  type MatchOutcome,
+  type UserProfileData,
+} from './eloRating';
 import type {
   FirebaseRoomDoc,
   GameVariant,
@@ -75,11 +85,13 @@ export async function createOnlineRoom(
   nickname: string,
   gameVariant: GameVariant,
   timeControlSeconds: TimeControlSeconds,
+  userRating: number = 1200,
 ): Promise<string> {
   const user = requireSignedInUser();
   const safeName = sanitizeNickname(nickname);
   const initialState = getInitialStateStrForVariant(gameVariant);
   const clockMs = timeControlSeconds * 1000;
+  const rating = Math.max(100, Math.min(4000, Math.round(userRating || 1200)));
 
   for (let attempt = 0; attempt < 5; attempt++) {
     const roomCode = generateRoomCode();
@@ -96,6 +108,8 @@ export async function createOnlineRoom(
         guestName: '',
         whiteUid: user.uid,
         blackUid: '',
+        hostRating: rating,
+        whiteRating: rating,
         gameVariant,
         status: 'waiting',
         stateStr: initialState,
@@ -136,6 +150,7 @@ export async function createOnlineRoom(
 export async function joinOnlineRoom(
   rawCode: string,
   nickname: string,
+  userRating: number = 1200,
 ): Promise<FirebaseRoomDoc> {
   const user = requireSignedInUser();
   const roomCode = rawCode.trim().toUpperCase();
@@ -143,6 +158,7 @@ export async function joinOnlineRoom(
     throw new Error('Room code must be 6 letters or numbers.');
   }
   const safeName = sanitizeNickname(nickname);
+  const rating = Math.max(100, Math.min(4000, Math.round(userRating || 1200)));
   const ref = doc(db, 'rooms', roomCode);
 
   let snap;
@@ -165,12 +181,17 @@ export async function joinOnlineRoom(
     throw new Error(`Room ${roomCode} is already full or ended.`);
   }
 
+  const hostRating = typeof data.hostRating === 'number' ? data.hostRating : 1200;
+
   try {
     await updateDoc(ref, {
       guestUid: user.uid,
       guestName: safeName,
       blackUid: user.uid,
       status: 'active',
+      guestRating: rating,
+      blackRating: rating,
+      whiteRating: hostRating,
       updatedAt: serverTimestamp(),
       lastTurnAt: serverTimestamp(),
     });
@@ -183,15 +204,20 @@ export async function joinOnlineRoom(
     guestUid: user.uid,
     guestName: safeName,
     blackUid: user.uid,
+    guestRating: rating,
+    blackRating: rating,
+    whiteRating: hostRating,
     status: 'active',
   };
 }
 
-export async function findOrCreateQuickMatch(
+export async function findBattleMatchmaking(
   nickname: string,
+  userRating: number,
   gameVariant: GameVariant,
   timeControlSeconds: TimeControlSeconds,
-): Promise<{ roomCode: string; created: boolean }> {
+  maxRatingDiff: number = 150,
+): Promise<{ roomCode: string; created: boolean; matchedHostRating?: number }> {
   const user = requireSignedInUser();
   const roomsRef = collection(db, 'rooms');
   const q = query(
@@ -199,7 +225,7 @@ export async function findOrCreateQuickMatch(
     where('status', '==', 'waiting'),
     where('gameVariant', '==', gameVariant),
     where('timeControlSeconds', '==', timeControlSeconds),
-    limit(10),
+    limit(20),
   );
 
   let docs;
@@ -209,20 +235,47 @@ export async function findOrCreateQuickMatch(
     handleFirestoreError(error, OperationType.LIST, 'rooms');
   }
 
+  // Find the waiting room with the closest rating difference within maxRatingDiff
+  let bestCandidate: { room: FirebaseRoomDoc; diff: number } | null = null;
   for (const d of docs.docs) {
     const data = d.data() as FirebaseRoomDoc;
     if (data.hostUid !== user.uid && data.guestUid === '') {
-      try {
-        await joinOnlineRoom(data.roomCode, nickname);
-        return { roomCode: data.roomCode, created: false };
-      } catch {
-        // Race condition: someone else joined first, try next waiting room
+      const oppRating = typeof data.hostRating === 'number' ? data.hostRating : 1200;
+      const diff = Math.abs(oppRating - userRating);
+      if (diff <= maxRatingDiff) {
+        if (!bestCandidate || diff < bestCandidate.diff) {
+          bestCandidate = { room: data, diff };
+        }
       }
     }
   }
 
-  const roomCode = await createOnlineRoom(nickname, gameVariant, timeControlSeconds);
+  if (bestCandidate) {
+    try {
+      await joinOnlineRoom(bestCandidate.room.roomCode, nickname, userRating);
+      return {
+        roomCode: bestCandidate.room.roomCode,
+        created: false,
+        matchedHostRating: bestCandidate.room.hostRating ?? 1200,
+      };
+    } catch {
+      // Race condition: another player joined first, proceed to fallback creation
+    }
+  }
+
+  // No matched room in rating window; create a waiting room tagged with our rating
+  const roomCode = await createOnlineRoom(nickname, gameVariant, timeControlSeconds, userRating);
   return { roomCode, created: true };
+}
+
+export async function findOrCreateQuickMatch(
+  nickname: string,
+  gameVariant: GameVariant,
+  timeControlSeconds: TimeControlSeconds,
+  userRating: number = 1200,
+): Promise<{ roomCode: string; created: boolean }> {
+  const res = await findBattleMatchmaking(nickname, userRating, gameVariant, timeControlSeconds, 300);
+  return { roomCode: res.roomCode, created: res.created };
 }
 
 export function subscribeToRoom(
@@ -511,5 +564,154 @@ export async function verifyAndSaveUsername(rawUsername: string): Promise<string
       throw error;
     }
     handleFirestoreError(error, OperationType.WRITE, `usernames/${lowerName}`);
+  }
+}
+
+export async function getUserFullProfile(uid: string): Promise<UserProfileData | null> {
+  try {
+    const ref = doc(db, 'users', uid);
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      const data = snap.data();
+      const rating = typeof data.rating === 'number' ? data.rating : 1200;
+      const peakRating = typeof data.peakRating === 'number' ? data.peakRating : rating;
+      return {
+        uid,
+        username: data.username || 'Commander',
+        email: data.email || '',
+        rating,
+        peakRating,
+        wins: typeof data.wins === 'number' ? data.wins : 0,
+        losses: typeof data.losses === 'number' ? data.losses : 0,
+        draws: typeof data.draws === 'number' ? data.draws : 0,
+        totalMatches: typeof data.totalMatches === 'number' ? data.totalMatches : 0,
+        winStreak: typeof data.winStreak === 'number' ? data.winStreak : 0,
+        bestWinStreak: typeof data.bestWinStreak === 'number' ? data.bestWinStreak : 0,
+        lastRatedRoomCode: data.lastRatedRoomCode,
+      };
+    }
+  } catch {
+    // Ignore read error
+  }
+  return null;
+}
+
+export async function updateUserRatingOnMatchEnd(
+  myUid: string,
+  room: FirebaseRoomDoc,
+): Promise<{ delta: number; newRating: number; opponentName: string; opponentRating: number } | null> {
+  if (room.status !== 'ended' || !room.winner) return null;
+  const isHost = room.hostUid === myUid;
+  const isGuest = room.guestUid === myUid;
+  if (!isHost && !isGuest) return null;
+
+  const isWhite = room.whiteUid === myUid;
+  const myColor: PieceColor = isWhite ? 'w' : 'b';
+  const outcome: MatchOutcome =
+    room.winner === 'draw'
+      ? 'draw'
+      : room.winner === myColor
+        ? 'win'
+        : 'loss';
+
+  const myPrevRating = isWhite
+    ? (typeof room.whiteRating === 'number' ? room.whiteRating : 1200)
+    : (typeof room.blackRating === 'number' ? room.blackRating : 1200);
+
+  const oppPrevRating = isWhite
+    ? (typeof room.blackRating === 'number' ? room.blackRating : 1200)
+    : (typeof room.whiteRating === 'number' ? room.whiteRating : 1200);
+
+  const oppName = isWhite ? (room.guestName || 'Opponent') : (room.hostName || 'Opponent');
+
+  const { delta, newRating } = calculateEloDelta(myPrevRating, oppPrevRating, outcome);
+
+  // Update profile in Firestore
+  const userRef = doc(db, 'users', myUid);
+  try {
+    const userSnap = await getDoc(userRef);
+    const prevProfile = userSnap.exists() ? userSnap.data() : null;
+
+    // Prevent duplicate processing on the same room and move count
+    if (prevProfile?.lastRatedRoomCode === room.roomCode && prevProfile?.lastMoveCount === room.moveCount) {
+      return { delta, newRating: prevProfile.rating ?? newRating, opponentName: oppName, opponentRating: oppPrevRating };
+    }
+
+    const currentWins = prevProfile?.wins ?? 0;
+    const currentLosses = prevProfile?.losses ?? 0;
+    const currentDraws = prevProfile?.draws ?? 0;
+    const currentTotal = prevProfile?.totalMatches ?? 0;
+    const currentPeak = prevProfile?.peakRating ?? myPrevRating;
+    const currentStreak = prevProfile?.winStreak ?? 0;
+    const bestStreak = prevProfile?.bestWinStreak ?? 0;
+
+    const nextWins = currentWins + (outcome === 'win' ? 1 : 0);
+    const nextLosses = currentLosses + (outcome === 'loss' ? 1 : 0);
+    const nextDraws = currentDraws + (outcome === 'draw' ? 1 : 0);
+    const nextStreak = outcome === 'win' ? currentStreak + 1 : outcome === 'loss' ? 0 : currentStreak;
+    const nextBestStreak = Math.max(bestStreak, nextStreak);
+    const nextPeak = Math.max(currentPeak, newRating);
+
+    await setDoc(
+      userRef,
+      {
+        uid: myUid,
+        username: prevProfile?.username || (isWhite ? room.hostName : room.guestName) || 'Commander',
+        rating: newRating,
+        peakRating: nextPeak,
+        wins: nextWins,
+        losses: nextLosses,
+        draws: nextDraws,
+        totalMatches: currentTotal + 1,
+        winStreak: nextStreak,
+        bestWinStreak: nextBestStreak,
+        lastRatedRoomCode: room.roomCode,
+        lastMoveCount: room.moveCount,
+        updatedAt: serverTimestamp(),
+      },
+      { merge: true },
+    );
+
+    // Save match entry to local history
+    const historyItem: MatchHistoryEntry = {
+      id: `${room.roomCode}_${Date.now()}`,
+      timestamp: Date.now(),
+      roomCode: room.roomCode,
+      opponentName: oppName,
+      opponentRating: oppPrevRating,
+      myRatingBefore: myPrevRating,
+      ratingDelta: delta,
+      myRatingAfter: newRating,
+      outcome,
+      gameVariant: room.gameVariant,
+      endReason: room.endReason,
+    };
+    const currentHistory = loadLocalMatchHistory();
+    saveLocalMatchHistory([historyItem, ...currentHistory]);
+
+    return { delta, newRating, opponentName: oppName, opponentRating: oppPrevRating };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `users/${myUid}`);
+  }
+}
+
+export async function getLeaderboard(limitCount = 10): Promise<Array<{ username: string; rating: number; wins: number; totalMatches: number; rankTier: string }>> {
+  try {
+    const usersRef = collection(db, 'users');
+    const q = query(usersRef, orderBy('rating', 'desc'), limit(limitCount));
+    const snap = await getDocs(q);
+    return snap.docs.map((d) => {
+      const data = d.data();
+      const rating = typeof data.rating === 'number' ? data.rating : 1200;
+      return {
+        username: data.username || 'Commander',
+        rating,
+        wins: typeof data.wins === 'number' ? data.wins : 0,
+        totalMatches: typeof data.totalMatches === 'number' ? data.totalMatches : 0,
+        rankTier: getRankTier(rating).name,
+      };
+    });
+  } catch {
+    return [];
   }
 }
