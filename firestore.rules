@@ -48,8 +48,11 @@ service cloud.firestore {
         && data.stateStr is string && data.stateStr.size() > 0 && data.stateStr.size() <= 256
         && data.turn in ['w', 'b']
         && isValidTimeControl(data.timeControlSeconds)
+        && (!('incrementSeconds' in data) || data.incrementSeconds in [0, 2, 3])
         && data.whiteClockMs is number && data.whiteClockMs >= 0 && data.whiteClockMs <= 900000
         && data.blackClockMs is number && data.blackClockMs >= 0 && data.blackClockMs <= 900000
+        && (!('whiteSeenAt' in data) || data.whiteSeenAt is timestamp)
+        && (!('blackSeenAt' in data) || data.blackSeenAt is timestamp)
         && data.whiteChecks is number && data.whiteChecks >= 0 && data.whiteChecks <= 3
         && data.blackChecks is number && data.blackChecks >= 0 && data.blackChecks <= 3
         && data.moveCount is number && data.moveCount >= 0 && data.moveCount <= 1000
@@ -119,6 +122,36 @@ service cloud.firestore {
         && request.auth.uid == existing().hostUid
         && incoming().updatedAt == request.time
         && changed.hasOnly(['updatedAt']);
+    }
+
+    function isActivePresenceAction() {
+      let changed = incoming().diff(existing()).affectedKeys();
+      return isRoomParticipant(existing())
+        && existing().status == 'active'
+        && (
+          (request.auth.uid == existing().whiteUid
+            && incoming().whiteSeenAt == request.time
+            && changed.hasOnly(['whiteSeenAt']))
+          || (request.auth.uid == existing().blackUid
+            && incoming().blackSeenAt == request.time
+            && changed.hasOnly(['blackSeenAt']))
+        );
+    }
+
+    function isDisconnectForfeitAction() {
+      let changed = incoming().diff(existing()).affectedKeys();
+      let myCol = mySideColor();
+      let oppLastSeen = myCol == 'w'
+        ? (('blackSeenAt' in existing()) ? existing().blackSeenAt : existing().lastTurnAt)
+        : (('whiteSeenAt' in existing()) ? existing().whiteSeenAt : existing().lastTurnAt);
+      return isRoomParticipant(existing())
+        && existing().status == 'active'
+        && request.time >= oppLastSeen + duration.value(45, 's')
+        && incoming().status == 'ended'
+        && incoming().winner == myCol
+        && incoming().endReason == 'disconnect'
+        && incoming().updatedAt == request.time
+        && changed.hasOnly(['status', 'winner', 'endReason', 'updatedAt']);
     }
 
     function isMoveAction() {
@@ -277,6 +310,8 @@ service cloud.firestore {
         && (
           isJoinAction()
           || isHeartbeatAction()
+          || isActivePresenceAction()
+          || isDisconnectForfeitAction()
           || isMoveAction()
           || isDrawOfferAction()
           || isDrawRespondAction()
@@ -302,6 +337,14 @@ service cloud.firestore {
         && (!('bestWinStreak' in data) || (data.bestWinStreak is number && data.bestWinStreak >= 0 && data.bestWinStreak <= 100000))
         && (!('lastRatedRoomCode' in data) || (data.lastRatedRoomCode is string && data.lastRatedRoomCode.size() <= 6))
         && (!('lastMoveCount' in data) || (data.lastMoveCount is number && data.lastMoveCount >= 0 && data.lastMoveCount <= 1000))
+        && (!('variantRatings' in data) || (
+          data.variantRatings is map
+          && data.variantRatings.keys().hasOnly(['standard', 'chess960', 'koth', 'three_check', 'dama'])
+        ))
+        && (!('dailyStreak' in data) || (data.dailyStreak is number && data.dailyStreak >= 0 && data.dailyStreak <= 100000))
+        && (!('lastPlayedDate' in data) || (data.lastPlayedDate is string && data.lastPlayedDate.size() <= 16))
+        && (!('puzzlesSolved' in data) || (data.puzzlesSolved is number && data.puzzlesSolved >= 0 && data.puzzlesSolved <= 10000))
+        && (!('puzzleStreak' in data) || (data.puzzleStreak is number && data.puzzleStreak >= 0 && data.puzzleStreak <= 10000))
         && data.rating is number && data.rating >= 100 && data.rating <= 4000
         && data.peakRating is number && data.peakRating >= 100 && data.peakRating <= 4000
         && data.wins is number && data.wins >= 0 && data.wins <= 100000
@@ -312,8 +355,20 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'uid', 'username', 'usernameKey', 'email',
           'rating', 'peakRating', 'wins', 'losses', 'draws', 'totalMatches',
-          'winStreak', 'bestWinStreak', 'lastRatedRoomCode', 'lastMoveCount', 'updatedAt'
+          'winStreak', 'bestWinStreak', 'lastRatedRoomCode', 'lastMoveCount',
+          'variantRatings', 'dailyStreak', 'lastPlayedDate', 'puzzlesSolved', 'puzzleStreak',
+          'updatedAt'
         ]);
+    }
+
+    function isSafeUserProfileUpdate(data, prev) {
+      return data.rating >= prev.rating - 45
+        && data.rating <= prev.rating + 45
+        && data.totalMatches >= prev.totalMatches
+        && data.totalMatches <= prev.totalMatches + 1
+        && data.wins >= prev.wins && data.wins <= prev.wins + 1
+        && data.losses >= prev.losses && data.losses <= prev.losses + 1
+        && data.draws >= prev.draws && data.draws <= prev.draws + 1;
     }
 
     function isValidUsernameDoc(data, username) {
@@ -327,9 +382,18 @@ service cloud.firestore {
     match /users/{userId} {
       allow get: if isSignedIn();
       allow list: if isSignedIn();
-      allow create, update: if isSignedIn()
+      allow create: if isSignedIn()
         && request.auth.uid == userId
+        && request.resource.data.rating == 1200
+        && request.resource.data.totalMatches == 0
+        && request.resource.data.wins == 0
+        && request.resource.data.losses == 0
+        && request.resource.data.draws == 0
         && isValidUserProfile(request.resource.data, userId);
+      allow update: if isSignedIn()
+        && request.auth.uid == userId
+        && isValidUserProfile(request.resource.data, userId)
+        && isSafeUserProfileUpdate(request.resource.data, resource.data);
     }
 
     match /usernames/{username} {

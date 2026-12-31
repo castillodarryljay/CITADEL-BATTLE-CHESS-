@@ -20,8 +20,11 @@
         "stateStr": { "type": "string", "minLength": 1, "maxLength": 256 },
         "turn": { "type": "string", "enum": ["w", "b"] },
         "timeControlSeconds": { "type": "number", "minimum": 0, "maximum": 900 },
+        "incrementSeconds": { "type": "number", "minimum": 0, "maximum": 3 },
         "whiteClockMs": { "type": "number", "minimum": 0, "maximum": 900000 },
         "blackClockMs": { "type": "number", "minimum": 0, "maximum": 900000 },
+        "whiteSeenAt": { "type": "timestamp" },
+        "blackSeenAt": { "type": "timestamp" },
         "whiteChecks": { "type": "number", "minimum": 0, "maximum": 3 },
         "blackChecks": { "type": "number", "minimum": 0, "maximum": 3 },
         "moveCount": { "type": "number", "minimum": 0, "maximum": 1000 },
@@ -108,6 +111,11 @@
         "bestWinStreak": { "type": "number", "minimum": 0, "maximum": 100000 },
         "lastRatedRoomCode": { "type": "string", "maxLength": 6 },
         "lastMoveCount": { "type": "number", "minimum": 0, "maximum": 1000 },
+        "variantRatings": { "type": "object" },
+        "dailyStreak": { "type": "number", "minimum": 0, "maximum": 100000 },
+        "lastPlayedDate": { "type": "string", "maxLength": 16 },
+        "puzzlesSolved": { "type": "number", "minimum": 0, "maximum": 10000 },
+        "puzzleStreak": { "type": "number", "minimum": 0, "maximum": 10000 },
         "updatedAt": { "type": "timestamp" }
       },
       "required": ["uid", "username", "rating", "peakRating", "wins", "losses", "draws", "totalMatches", "updatedAt"]

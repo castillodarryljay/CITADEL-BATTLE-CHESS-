@@ -22,9 +22,11 @@ import { generateChess960Fen } from './chessVariants';
 import { createInitialDamaState, serializeDamaState } from './damaEngine';
 import {
   calculateEloDelta,
+  getKFactor,
   getRankTier,
   loadLocalMatchHistory,
   saveLocalMatchHistory,
+  updateDailyStreak,
   type MatchHistoryEntry,
   type MatchOutcome,
   type UserProfileData,
@@ -46,6 +48,7 @@ import type {
   GameVariant,
   PieceColor,
   TimeControlSeconds,
+  TimeIncrementSeconds,
 } from './types';
 
 export { sanitizeNickname };
@@ -97,6 +100,7 @@ export async function createOnlineRoom(
   timeControlSeconds: TimeControlSeconds,
   userRating: number = 1200,
   isMatchmaking: boolean = false,
+  incrementSeconds: TimeIncrementSeconds = 0,
 ): Promise<string> {
   const user = requireSignedInUser();
   const safeName = sanitizeNickname(nickname);
@@ -127,8 +131,10 @@ export async function createOnlineRoom(
         stateStr: initialState,
         turn: 'w',
         timeControlSeconds,
+        incrementSeconds,
         whiteClockMs: clockMs,
         blackClockMs: clockMs,
+        whiteSeenAt: serverTimestamp(),
         whiteChecks: 0,
         blackChecks: 0,
         moveCount: 0,
@@ -258,6 +264,7 @@ export async function findBattleMatchmaking(
   gameVariant: GameVariant,
   timeControlSeconds: TimeControlSeconds,
   maxRatingDiff: number = 100,
+  incrementSeconds: TimeIncrementSeconds = 0,
 ): Promise<FindBattleResult> {
   const user = requireSignedInUser();
   const candidates = await fetchWaitingCandidates();
@@ -301,6 +308,7 @@ export async function findBattleMatchmaking(
     timeControlSeconds,
     userRating,
     true,
+    incrementSeconds,
   );
   return { roomCode, created: true, queueActivity };
 }
@@ -595,6 +603,32 @@ export async function claimRoomTimeout(room: FirebaseRoomDoc): Promise<void> {
   }
 }
 
+export async function heartbeatActiveRoom(roomCode: string, myColor: PieceColor): Promise<void> {
+  if (!auth.currentUser) return;
+  const ref = doc(db, 'rooms', roomCode);
+  try {
+    await updateDoc(ref, myColor === 'w' ? { whiteSeenAt: serverTimestamp() } : { blackSeenAt: serverTimestamp() });
+  } catch {
+    // Ignore transient heartbeat errors if room already ended
+  }
+}
+
+export async function claimRoomDisconnect(room: FirebaseRoomDoc, myColor: PieceColor): Promise<void> {
+  requireSignedInUser();
+  if (room.status !== 'active') return;
+  const ref = doc(db, 'rooms', room.roomCode);
+  try {
+    await updateDoc(ref, {
+      status: 'ended',
+      winner: myColor,
+      endReason: 'disconnect',
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, `rooms/${room.roomCode}`);
+  }
+}
+
 export async function sendRoomEmote(room: FirebaseRoomDoc, emoteId: string): Promise<void> {
   const user = requireSignedInUser();
   const ref = doc(db, 'rooms', room.roomCode);
@@ -786,6 +820,14 @@ export async function getUserFullProfile(uid: string): Promise<UserProfileData |
         winStreak: typeof data.winStreak === 'number' ? data.winStreak : 0,
         bestWinStreak: typeof data.bestWinStreak === 'number' ? data.bestWinStreak : 0,
         lastRatedRoomCode: data.lastRatedRoomCode,
+        variantRatings:
+          data.variantRatings && typeof data.variantRatings === 'object'
+            ? (data.variantRatings as UserProfileData['variantRatings'])
+            : undefined,
+        dailyStreak: typeof data.dailyStreak === 'number' ? data.dailyStreak : 0,
+        lastPlayedDate: typeof data.lastPlayedDate === 'string' ? data.lastPlayedDate : undefined,
+        puzzlesSolved: typeof data.puzzlesSolved === 'number' ? data.puzzlesSolved : 0,
+        puzzleStreak: typeof data.puzzleStreak === 'number' ? data.puzzleStreak : 0,
       };
     }
   } catch {
@@ -797,6 +839,7 @@ export async function getUserFullProfile(uid: string): Promise<UserProfileData |
 export async function updateUserRatingOnMatchEnd(
   myUid: string,
   room: FirebaseRoomDoc,
+  replayMeta?: { movesSan?: string[]; initialFen?: string },
 ): Promise<{
   delta: number;
   newRating: number;
@@ -805,6 +848,9 @@ export async function updateUserRatingOnMatchEnd(
   alreadyProcessed: boolean;
   winStreak?: number;
   bestWinStreak?: number;
+  dailyStreak?: number;
+  kFactor?: number;
+  variantRating?: number;
 } | null> {
   if (room.status !== 'ended' || !room.winner) return null;
   const isHost = room.hostUid === myUid;
@@ -830,13 +876,13 @@ export async function updateUserRatingOnMatchEnd(
 
   const oppName = isWhite ? (room.guestName || 'Opponent') : (room.hostName || 'Opponent');
 
-  const { delta, newRating } = calculateEloDelta(myPrevRating, oppPrevRating, outcome);
-
-  // Update profile in Firestore
   const userRef = doc(db, 'users', myUid);
   try {
     const userSnap = await getDoc(userRef);
     const prevProfile = userSnap.exists() ? userSnap.data() : null;
+    const currentTotal = prevProfile?.totalMatches ?? 0;
+    const kFactor = getKFactor(currentTotal, myPrevRating);
+    const { delta, newRating } = calculateEloDelta(myPrevRating, oppPrevRating, outcome, kFactor);
 
     // Prevent duplicate processing on the same room and move count
     if (prevProfile?.lastRatedRoomCode === room.roomCode && prevProfile?.lastMoveCount === room.moveCount) {
@@ -848,13 +894,14 @@ export async function updateUserRatingOnMatchEnd(
         alreadyProcessed: true,
         winStreak: prevProfile.winStreak ?? 0,
         bestWinStreak: prevProfile.bestWinStreak ?? 0,
+        dailyStreak: prevProfile.dailyStreak ?? 0,
+        kFactor,
       };
     }
 
     const currentWins = prevProfile?.wins ?? 0;
     const currentLosses = prevProfile?.losses ?? 0;
     const currentDraws = prevProfile?.draws ?? 0;
-    const currentTotal = prevProfile?.totalMatches ?? 0;
     const currentPeak = prevProfile?.peakRating ?? myPrevRating;
     const currentStreak = prevProfile?.winStreak ?? 0;
     const bestStreak = prevProfile?.bestWinStreak ?? 0;
@@ -865,6 +912,23 @@ export async function updateUserRatingOnMatchEnd(
     const nextStreak = outcome === 'win' ? currentStreak + 1 : outcome === 'loss' ? 0 : currentStreak;
     const nextBestStreak = Math.max(bestStreak, nextStreak);
     const nextPeak = Math.max(currentPeak, newRating);
+
+    const prevVariantMap =
+      prevProfile?.variantRatings && typeof prevProfile.variantRatings === 'object'
+        ? (prevProfile.variantRatings as Record<string, number>)
+        : {};
+    const prevVarRating =
+      typeof prevVariantMap[room.gameVariant] === 'number' ? prevVariantMap[room.gameVariant] : 1200;
+    const varDelta = calculateEloDelta(prevVarRating, oppPrevRating, outcome, kFactor);
+    const nextVariantRatings = {
+      ...prevVariantMap,
+      [room.gameVariant]: varDelta.newRating,
+    };
+
+    const { dailyStreak, lastPlayedDate } = updateDailyStreak(
+      typeof prevProfile?.lastPlayedDate === 'string' ? prevProfile.lastPlayedDate : undefined,
+      typeof prevProfile?.dailyStreak === 'number' ? prevProfile.dailyStreak : 0,
+    );
 
     const resolvedUsername = sanitizeNickname(
       typeof prevProfile?.username === 'string' && prevProfile.username
@@ -889,12 +953,15 @@ export async function updateUserRatingOnMatchEnd(
         bestWinStreak: nextBestStreak,
         lastRatedRoomCode: room.roomCode,
         lastMoveCount: room.moveCount,
+        variantRatings: nextVariantRatings,
+        dailyStreak,
+        lastPlayedDate,
         updatedAt: serverTimestamp(),
       },
       { merge: true },
     );
 
-    // Save match entry to local history
+    // Save match entry (with replay moves if available) to local history
     const historyItem: MatchHistoryEntry = {
       id: `${room.roomCode}_${Date.now()}`,
       timestamp: Date.now(),
@@ -907,6 +974,11 @@ export async function updateUserRatingOnMatchEnd(
       outcome,
       gameVariant: room.gameVariant,
       endReason: room.endReason,
+      myColor,
+      movesSan: replayMeta?.movesSan?.slice(0, 250),
+      initialFen: replayMeta?.initialFen,
+      timeControlSeconds: room.timeControlSeconds,
+      incrementSeconds: room.incrementSeconds ?? 0,
     };
     const currentHistory = loadLocalMatchHistory();
     saveLocalMatchHistory([historyItem, ...currentHistory]);
@@ -919,6 +991,9 @@ export async function updateUserRatingOnMatchEnd(
       alreadyProcessed: false,
       winStreak: nextStreak,
       bestWinStreak: nextBestStreak,
+      dailyStreak,
+      kFactor,
+      variantRating: varDelta.newRating,
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `users/${myUid}`);
@@ -943,5 +1018,19 @@ export async function getLeaderboard(limitCount = 10): Promise<Array<{ username:
     });
   } catch {
     return [];
+  }
+}
+
+export async function savePuzzleStatsToFirestore(puzzlesSolved: number, puzzleStreak: number): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return;
+  try {
+    await updateDoc(doc(db, 'users', user.uid), {
+      puzzlesSolved: Math.max(0, Math.min(10000, Math.round(puzzlesSolved))),
+      puzzleStreak: Math.max(0, Math.min(10000, Math.round(puzzleStreak))),
+      updatedAt: serverTimestamp(),
+    });
+  } catch {
+    // Ignore if profile doc doesn't exist yet or user is offline
   }
 }

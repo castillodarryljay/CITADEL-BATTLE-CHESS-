@@ -39,6 +39,9 @@ interface MultiplayerModalProps {
   onGameVariantChange: (v: GameVariant) => void;
   timeControl: TimeControlSeconds;
   onTimeControlChange: (tc: TimeControlSeconds) => void;
+  incrementSeconds?: 0 | 2 | 3;
+  onIncrementSecondsChange?: (inc: 0 | 2 | 3) => void;
+  onPlayBotFallback?: () => void;
   userEmail: string | null;
   authBusy: boolean;
   onSignIn: () => void;
@@ -79,6 +82,9 @@ export function MultiplayerModal({
   onGameVariantChange,
   timeControl,
   onTimeControlChange,
+  incrementSeconds = 0,
+  onIncrementSecondsChange,
+  onPlayBotFallback,
   userEmail,
   authBusy,
   onSignIn,
@@ -474,6 +480,15 @@ export function MultiplayerModal({
                       Match Any Rating Now
                     </button>
                   )}
+                  {onPlayBotFallback && searchSeconds >= 15 && (
+                    <button
+                      type="button"
+                      onClick={onPlayBotFallback}
+                      className="btn-secondary-iron w-full rounded-lg py-2 text-xs font-bold text-amber-200 border-amber-500/40 cursor-pointer"
+                    >
+                      Play Rating-Matched Bot Now
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={onCancelQuickMatch}
@@ -605,6 +620,27 @@ export function MultiplayerModal({
                       </button>
                     ))}
                   </div>
+                  {timeControl > 0 && onIncrementSecondsChange && (
+                    <div className="flex items-center justify-between gap-2 mt-2">
+                      <span className="text-[10px] text-stone-400">Bonus per move (Increment)</span>
+                      <div className="inline-flex gap-1">
+                        {([0, 2, 3] as Array<0 | 2 | 3>).map((inc) => (
+                          <button
+                            key={inc}
+                            type="button"
+                            onClick={() => onIncrementSecondsChange(inc)}
+                            className={`px-2 py-1 rounded text-[10px] font-bold border cursor-pointer tabular-nums ${
+                              incrementSeconds === inc
+                                ? 'bg-amber-600 border-amber-300 text-stone-950'
+                                : 'bg-stone-900 border-stone-700 text-stone-300 hover:border-amber-500/45'
+                            }`}
+                          >
+                            +{inc}s
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 <div className="space-y-2 pt-1">

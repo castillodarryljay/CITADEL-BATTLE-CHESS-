@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Crown, Eye, Palette, RotateCcw, Shield, Sparkles, X } from 'lucide-react';
+import { Crown, Eye, Lock, Palette, RotateCcw, Shield, Sparkles, X } from 'lucide-react';
 import {
   ARENA_THEMES,
   ARMY_PRESETS,
@@ -8,9 +8,18 @@ import {
   RING_PALETTES,
 } from '../game/themes';
 import type { CustomizationSettings, DamaPieceStyle, KnightMountStyle } from '../game/types';
+import {
+  ARENA_UNLOCKS,
+  ARMY_UNLOCKS,
+  BOARD_UNLOCKS,
+  isCosmeticUnlocked,
+} from '../game/progression';
+import { getDefaultProfile, type UserProfileData } from '../game/eloRating';
 
 interface CustomizeModalProps {
   value: CustomizationSettings;
+  userProfile?: UserProfileData;
+  puzzlesSolved?: number;
   onChange: (next: CustomizationSettings) => void;
   onOpenInspector?: () => void;
   onClose: () => void;
@@ -27,8 +36,16 @@ const DAMA_STYLE_OPTIONS: Array<{ id: DamaPieceStyle; label: string }> = [
   { id: 'discs', label: 'Classic Discs' },
 ];
 
-export function CustomizeModal({ value, onChange, onOpenInspector, onClose }: CustomizeModalProps) {
+export function CustomizeModal({
+  value,
+  userProfile = getDefaultProfile(),
+  puzzlesSolved = 0,
+  onChange,
+  onOpenInspector,
+  onClose,
+}: CustomizeModalProps) {
   const [tab, setTab] = useState<'board' | 'arena' | 'armies'>('board');
+  const [lockNotice, setLockNotice] = useState<string | null>(null);
 
   return (
     <div
@@ -80,21 +97,47 @@ export function CustomizeModal({ value, onChange, onOpenInspector, onClose }: Cu
               <div className="text-[11px] uppercase tracking-wider text-stone-400">
                 Board Surface Material
               </div>
+              {lockNotice && tab === 'board' && (
+                <div className="rounded-lg bg-amber-950/60 border border-amber-500/35 px-3 py-2 text-[11px] text-amber-200">
+                  {lockNotice}
+                </div>
+              )}
               {BOARD_THEMES.map((theme) => {
                 const active = value.boardThemeId === theme.id;
+                const req = BOARD_UNLOCKS[theme.id];
+                const unlocked = isCosmeticUnlocked(req, userProfile, puzzlesSolved);
                 return (
                   <button
                     key={theme.id}
                     type="button"
-                    onClick={() => onChange({ ...value, boardThemeId: theme.id })}
+                    onClick={() => {
+                      if (!unlocked && req) {
+                        setLockNotice(`Unlock "${theme.name}": ${req.label} (${req.progressText(userProfile, puzzlesSolved)})`);
+                        return;
+                      }
+                      setLockNotice(null);
+                      onChange({ ...value, boardThemeId: theme.id });
+                    }}
                     className={`w-full flex items-center justify-between px-3 py-2.5 rounded-lg border cursor-pointer text-left transition-colors ${
                       active
                         ? 'bg-amber-950/60 border-amber-400 text-amber-100'
-                        : 'bg-stone-900/80 border-stone-700/80 text-stone-200 hover:border-amber-500/45'
+                        : unlocked
+                          ? 'bg-stone-900/80 border-stone-700/80 text-stone-200 hover:border-amber-500/45'
+                          : 'bg-stone-950/70 border-stone-800 text-stone-500 hover:border-amber-500/30'
                     }`}
                   >
-                    <span className="text-sm font-medium">{theme.name}</span>
-                    <span className="inline-flex overflow-hidden rounded border border-stone-600 shrink-0">
+                    <div className="min-w-0">
+                      <span className="text-sm font-medium flex items-center gap-1.5">
+                        {!unlocked && <Lock className="w-3.5 h-3.5 text-amber-500/80 shrink-0" />}
+                        <span className="truncate">{theme.name}</span>
+                      </span>
+                      {!unlocked && req && (
+                        <span className="block text-[10px] text-amber-400/80 mt-0.5">
+                          {req.progressText(userProfile, puzzlesSolved)} · {req.label}
+                        </span>
+                      )}
+                    </div>
+                    <span className="inline-flex overflow-hidden rounded border border-stone-600 shrink-0 ml-2">
                       <span className="w-5 h-5" style={{ backgroundColor: theme.swatchLight }} />
                       <span className="w-5 h-5" style={{ backgroundColor: theme.swatchDark }} />
                     </span>
@@ -109,25 +152,52 @@ export function CustomizeModal({ value, onChange, onOpenInspector, onClose }: Cu
               <div className="text-[11px] uppercase tracking-wider text-stone-400">
                 Background &amp; Lighting Mood
               </div>
+              {lockNotice && tab === 'arena' && (
+                <div className="rounded-lg bg-amber-950/60 border border-amber-500/35 px-3 py-2 text-[11px] text-amber-200">
+                  {lockNotice}
+                </div>
+              )}
               {ARENA_THEMES.map((arena) => {
                 const active = value.arenaThemeId === arena.id;
+                const req = ARENA_UNLOCKS[arena.id];
+                const unlocked = isCosmeticUnlocked(req, userProfile, puzzlesSolved);
                 return (
                   <button
                     key={arena.id}
                     type="button"
-                    onClick={() => onChange({ ...value, arenaThemeId: arena.id })}
+                    onClick={() => {
+                      if (!unlocked && req) {
+                        setLockNotice(`Unlock "${arena.name}": ${req.label} (${req.progressText(userProfile, puzzlesSolved)})`);
+                        return;
+                      }
+                      setLockNotice(null);
+                      onChange({ ...value, arenaThemeId: arena.id });
+                    }}
                     className={`w-full flex items-center justify-between px-3 py-2.5 rounded-lg border cursor-pointer text-left transition-colors ${
                       active
                         ? 'bg-amber-950/60 border-amber-400 text-amber-100'
-                        : 'bg-stone-900/80 border-stone-700/80 text-stone-200 hover:border-amber-500/45'
+                        : unlocked
+                          ? 'bg-stone-900/80 border-stone-700/80 text-stone-200 hover:border-amber-500/45'
+                          : 'bg-stone-950/70 border-stone-800 text-stone-500 hover:border-amber-500/30'
                     }`}
                   >
-                    <span className="text-sm font-medium flex items-center gap-2">
-                      <Sparkles className="w-3.5 h-3.5 text-amber-400/80" />
-                      {arena.name}
-                    </span>
+                    <div className="min-w-0">
+                      <span className="text-sm font-medium flex items-center gap-2">
+                        {unlocked ? (
+                          <Sparkles className="w-3.5 h-3.5 text-amber-400/80 shrink-0" />
+                        ) : (
+                          <Lock className="w-3.5 h-3.5 text-amber-500/80 shrink-0" />
+                        )}
+                        <span className="truncate">{arena.name}</span>
+                      </span>
+                      {!unlocked && req && (
+                        <span className="block text-[10px] text-amber-400/80 mt-0.5">
+                          {req.progressText(userProfile, puzzlesSolved)} · {req.label}
+                        </span>
+                      )}
+                    </div>
                     <span
-                      className="w-10 h-5 rounded border border-stone-600 shrink-0"
+                      className="w-10 h-5 rounded border border-stone-600 shrink-0 ml-2"
                       style={{
                         background: `linear-gradient(180deg, ${arena.swatchTop} 0%, ${arena.swatchHorizon} 100%)`,
                       }}
@@ -158,24 +228,45 @@ export function CustomizeModal({ value, onChange, onOpenInspector, onClose }: Cu
                 <div className="text-[11px] uppercase tracking-wider text-stone-400">
                   Character Lineup
                 </div>
+                {lockNotice && tab === 'armies' && (
+                  <div className="rounded-lg bg-amber-950/60 border border-amber-500/35 px-3 py-2 text-[11px] text-amber-200">
+                    {lockNotice}
+                  </div>
+                )}
                 {ARMY_PRESETS.map((preset) => {
                   const active = value.armyPresetId === preset.id;
+                  const req = ARMY_UNLOCKS[preset.id];
+                  const unlocked = isCosmeticUnlocked(req, userProfile, puzzlesSolved);
                   return (
                     <button
                       key={preset.id}
                       type="button"
-                      onClick={() => onChange({ ...value, armyPresetId: preset.id })}
+                      onClick={() => {
+                        if (!unlocked && req) {
+                          setLockNotice(`Unlock "${preset.name}": ${req.label} (${req.progressText(userProfile, puzzlesSolved)})`);
+                          return;
+                        }
+                        setLockNotice(null);
+                        onChange({ ...value, armyPresetId: preset.id });
+                      }}
                       className={`w-full flex items-center justify-between px-3 py-2 rounded-lg border cursor-pointer text-left ${
                         active
                           ? 'bg-amber-950/60 border-amber-400 text-amber-100'
-                          : 'bg-stone-900/80 border-stone-700/80 text-stone-200 hover:border-amber-500/45'
+                          : unlocked
+                            ? 'bg-stone-900/80 border-stone-700/80 text-stone-200 hover:border-amber-500/45'
+                            : 'bg-stone-950/70 border-stone-800 text-stone-500 hover:border-amber-500/30'
                       }`}
                     >
-                      <div>
-                        <div className="text-sm font-semibold">{preset.name}</div>
-                        <div className="text-[11px] text-stone-400">{preset.description}</div>
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold flex items-center gap-1.5">
+                          {!unlocked && <Lock className="w-3.5 h-3.5 text-amber-500/80 shrink-0" />}
+                          <span className="truncate">{preset.name}</span>
+                        </div>
+                        <div className="text-[11px] text-stone-400 truncate">
+                          {!unlocked && req ? `${req.progressText(userProfile, puzzlesSolved)} · ${req.label}` : preset.description}
+                        </div>
                       </div>
-                      <span className="inline-flex items-center gap-1 shrink-0">
+                      <span className="inline-flex items-center gap-1 shrink-0 ml-2">
                         <span
                           className="w-3.5 h-3.5 rounded-full border border-white/30"
                           style={{ backgroundColor: preset.swatchW }}

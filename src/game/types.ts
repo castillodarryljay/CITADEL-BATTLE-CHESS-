@@ -5,6 +5,7 @@ export type GameVariant = 'standard' | 'chess960' | 'koth' | 'three_check' | 'da
 export type AIDifficulty = 'easy' | 'medium' | 'hard';
 export type GraphicsQuality = 'low' | 'medium' | 'high';
 export type TimeControlSeconds = 0 | 180 | 300 | 600 | 900;
+export type TimeIncrementSeconds = 0 | 2 | 3;
 
 export type BoardThemeId = 'stone' | 'marble' | 'emerald' | 'obsidian' | 'narra';
 export type ArenaThemeId = 'sunset' | 'moonlit' | 'emerald' | 'volcanic' | 'celestial';
@@ -109,8 +110,11 @@ export interface FirebaseRoomDoc {
   stateStr: string;
   turn: PieceColor;
   timeControlSeconds: TimeControlSeconds;
+  incrementSeconds?: TimeIncrementSeconds;
   whiteClockMs: number;
   blackClockMs: number;
+  whiteSeenAt?: unknown;
+  blackSeenAt?: unknown;
   whiteChecks: number;
   blackChecks: number;
   moveCount: number;

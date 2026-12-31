@@ -134,6 +134,9 @@ export class ChessSceneController {
   private legalTargets = new Map<string, { isCapture: boolean }>();
   private lastMoveSquares: [string, string] | null = null;
   private checkSquare: string | null = null;
+  private premoveSquares: [string, string] | null = null;
+  private hintSquares: [string, string] | null = null;
+  private markedSquares = new Set<string>();
   private spellOrb: THREE.Mesh;
   private spellOrbLight: THREE.PointLight;
   private pointerDownPos = { x: 0, y: 0 };
@@ -539,6 +542,8 @@ export class ChessSceneController {
     legalTargets: Array<{ square: string; isCapture: boolean }>,
     lastMove: [string, string] | null,
     checkSquare: string | null,
+    premove: [string, string] | null = null,
+    hint: [string, string] | null = null,
   ) {
     this.selectedSquare = selectedSquare;
     this.legalTargets.clear();
@@ -547,6 +552,14 @@ export class ChessSceneController {
     }
     this.lastMoveSquares = lastMove;
     this.checkSquare = checkSquare;
+    this.premoveSquares = premove;
+    this.hintSquares = hint;
+    this.refreshHighlightMeshes();
+  }
+
+  clearTacticalMarks() {
+    if (this.markedSquares.size === 0) return;
+    this.markedSquares.clear();
     this.refreshHighlightMeshes();
   }
 
@@ -557,6 +570,24 @@ export class ChessSceneController {
         overlay.visible = true;
         mat.color.setHex(0xef4444);
         mat.opacity = 0.56;
+        return;
+      }
+      if (this.premoveSquares && (sq === this.premoveSquares[0] || sq === this.premoveSquares[1])) {
+        overlay.visible = true;
+        mat.color.setHex(0x818cf8);
+        mat.opacity = 0.5;
+        return;
+      }
+      if (this.hintSquares && (sq === this.hintSquares[0] || sq === this.hintSquares[1])) {
+        overlay.visible = true;
+        mat.color.setHex(0x38bdf8);
+        mat.opacity = 0.48;
+        return;
+      }
+      if (this.markedSquares.has(sq)) {
+        overlay.visible = true;
+        mat.color.setHex(0xfb7185);
+        mat.opacity = 0.42;
         return;
       }
       if (sq === this.selectedSquare) {
@@ -1031,7 +1062,29 @@ export class ChessSceneController {
     el.addEventListener('pointermove', this.onPointerMove);
     el.addEventListener('pointerup', this.onPointerUp);
     el.addEventListener('pointercancel', this.onPointerCancel);
+    el.addEventListener('contextmenu', this.onContextMenu);
   }
+
+  private onContextMenu = (e: MouseEvent) => {
+    if (this.titleMode) return;
+    e.preventDefault();
+    if (this.activeSeq) return;
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    _pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+    _pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+    _raycaster.setFromCamera(_pointer, this.camera);
+    _raycaster.layers.set(1);
+    const hits = _raycaster.intersectObjects(this.courtyard.squareMeshes, false);
+    if (hits.length > 0) {
+      const sq = hits[0].object.userData.square as string | undefined;
+      if (sq) {
+        if (this.markedSquares.has(sq)) this.markedSquares.delete(sq);
+        else this.markedSquares.add(sq);
+        soundEngine.playSelect();
+        this.refreshHighlightMeshes();
+      }
+    }
+  };
 
   private onPointerDown = (e: PointerEvent) => {
     soundEngine.unlock();
@@ -1070,7 +1123,11 @@ export class ChessSceneController {
       this.pointerMoved = true;
       return;
     }
-    if (this.titleMode || this.activeSeq || this.pointerMoved) return;
+    if (this.titleMode || this.activeSeq || this.pointerMoved || e.button === 2) return;
+    if (this.markedSquares.size > 0) {
+      this.markedSquares.clear();
+      this.refreshHighlightMeshes();
+    }
     const rect = this.renderer.domElement.getBoundingClientRect();
     _pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
     _pointer.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
@@ -1329,6 +1386,7 @@ export class ChessSceneController {
     el.removeEventListener('pointermove', this.onPointerMove);
     el.removeEventListener('pointerup', this.onPointerUp);
     el.removeEventListener('pointercancel', this.onPointerCancel);
+    el.removeEventListener('contextmenu', this.onContextMenu);
     this.controls.dispose();
     for (const p of this.allPieces) p.dispose();
     this.modelLib.dispose();

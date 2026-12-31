@@ -2,19 +2,29 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Chess } from 'chess.js';
 import { onAuthStateChanged, signInWithPopup, signOut, type User } from 'firebase/auth';
 import {
+  BookOpen,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   ChevronUp,
+  Copy,
   Cpu,
   FastForward,
   Flag,
   Handshake,
   History,
   Home,
+  Lightbulb,
   LocateFixed,
   Palette,
+  Pause,
+  Play,
   RotateCcw,
   Settings,
+  SkipBack,
+  SkipForward,
   Smile,
+  Sparkles,
   Swords,
   Trophy,
   Undo2,
@@ -24,11 +34,10 @@ import {
 } from 'lucide-react';
 import { auth, googleProvider, testConnection } from './firebase';
 import {
+  findBestMove,
   findKingSquare,
   getBoardPieces,
-  getCapturedPieces,
   getLegalMovesForSquare,
-  getMaterialAdvantage,
   moveToPayload,
   needsPromotion,
 } from './game/chessEngine';
@@ -51,6 +60,7 @@ import {
   type DamaState,
 } from './game/damaEngine';
 import {
+  claimRoomDisconnect,
   claimRoomTimeout,
   commitRoomMove,
   createOnlineRoom,
@@ -59,12 +69,14 @@ import {
   getInitialStateStrForVariant,
   getUserFullProfile,
   getUserProfile,
+  heartbeatActiveRoom,
   heartbeatWaitingRoom,
   joinOnlineRoom,
   offerRoomDraw,
   requestRoomRematch,
   resignRoom,
   respondRoomDraw,
+  savePuzzleStatsToFirestore,
   sendRoomEmote,
   subscribeToRoom,
   timestampToMs,
@@ -76,11 +88,26 @@ import {
   getMatchmakingStage,
   type QueueActivitySummary,
 } from './game/matchmaking';
+import { computeMaterialFromPieces } from './game/materialUtils';
+import {
+  buildPgn,
+  buildReplayFrames,
+  copyTextSafely,
+  type ReplayFrame,
+} from './game/pgnUtils';
+import {
+  loadPuzzleProgress,
+  savePuzzleProgress,
+  type PuzzleProgress,
+} from './game/puzzles';
 import { validateUsername } from './game/usernameUtils';
 import {
   getRankTier,
+  getTodayIsoDate,
   loadLocalProfile,
   saveLocalProfile,
+  updateDailyStreak,
+  type MatchHistoryEntry,
   type UserProfileData,
 } from './game/eloRating';
 import { DEFAULT_CUSTOMIZATION, getArmyPreset, getRingPalette } from './game/themes';
@@ -97,6 +124,7 @@ import {
   type PieceColor,
   type PieceType,
   type TimeControlSeconds,
+  type TimeIncrementSeconds,
 } from './game/types';
 import { soundEngine } from './scene/audio';
 import { ChessSceneController } from './scene/ChessSceneController';
@@ -108,7 +136,9 @@ import { LoadingOverlay } from './components/LoadingOverlay';
 import { MultiplayerModal, type MatchedOpponentPreview } from './components/MultiplayerModal';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { ProfileModal } from './components/ProfileModal';
+import { PuzzlesModal } from './components/PuzzlesModal';
 import { PWAInstallButton } from './components/PWAInstallButton';
+import { RulesGuideModal } from './components/RulesGuideModal';
 import { PieceGlyph, TitleEmblem } from './components/TitleEmblem';
 import { UpdatePrompt } from './components/UpdatePrompt';
 
@@ -218,7 +248,27 @@ export default function App() {
   const [showEmotes, setShowEmotes] = useState(false);
   const [showMultiplayer, setShowMultiplayer] = useState(false);
   const [showProfile, setShowProfile] = useState(false);
+  const [showPuzzles, setShowPuzzles] = useState(false);
+  const [showRules, setShowRules] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [hintSquares, setHintSquares] = useState<[string, string] | null>(null);
+  const [premove, setPremove] = useState<{ from: string; to: string; promotion?: PieceType } | null>(null);
+  const [puzzleProgress, setPuzzleProgress] = useState<PuzzleProgress>(loadPuzzleProgress);
+
+  // Post-game 3D replay state
+  const [replayFrames, setReplayFrames] = useState<ReplayFrame[] | null>(null);
+  const [replayPly, setReplayPly] = useState(0);
+  const [replayPlaying, setReplayPlaying] = useState(false);
+  const [replayMeta, setReplayMeta] = useState<{
+    white: string;
+    black: string;
+    movesSan: string[];
+    initialFen?: string;
+    variant: GameVariant;
+    outcome?: GameOutcome | null;
+  } | null>(null);
+  const matchInitialFenRef = useRef<string | undefined>(undefined);
+  const lastClockTickSecRef = useRef<number>(-1);
 
   // Profile & Battle Points (Elo) state
   const [userProfile, setUserProfile] = useState<UserProfileData>(loadLocalProfile);
@@ -235,6 +285,8 @@ export default function App() {
     }
   });
   const [timeControl, setTimeControl] = useState<TimeControlSeconds>(300);
+  const [incrementSeconds, setIncrementSeconds] = useState<TimeIncrementSeconds>(0);
+  const [oppOfflineSeconds, setOppOfflineSeconds] = useState(0);
   const [onlineBusy, setOnlineBusy] = useState(false);
   const [quickMatchSearching, setQuickMatchSearching] = useState(false);
   const [searchSeconds, setSearchSeconds] = useState(0);
@@ -302,8 +354,20 @@ export default function App() {
   const turn: PieceColor = isDama ? damaState.turn : chessSummary.turn;
   const inCheck: boolean = isDama ? false : chessSummary.inCheck;
   const damaMustCapture = isDama && !outcome && hasMandatoryDamaCapture(damaState);
-  const captured = useMemo(() => getCapturedPieces(history), [history]);
-  const materialAdv = useMemo(() => getMaterialAdvantage(captured), [captured]);
+  const liveMaterial = useMemo(() => {
+    if (replayFrames && replayFrames[replayPly]) {
+      return computeMaterialFromPieces(replayFrames[replayPly].pieces, false);
+    }
+    if (isDama) {
+      return computeMaterialFromPieces(damaStateToBoardPieces(damaState), true);
+    }
+    return computeMaterialFromPieces(getBoardPieces(new Chess(fen)), false);
+  }, [isDama, damaState, fen, replayFrames, replayPly]);
+  const captured = useMemo(
+    () => ({ byWhite: liveMaterial.capturedByWhite, byBlack: liveMaterial.capturedByBlack }),
+    [liveMaterial],
+  );
+  const materialAdv = liveMaterial.advantage;
   const playerColor: PieceColor = mode === 'online' && onlineRoom ? myOnlineColor : 'w';
   const ringPalette = useMemo(() => getRingPalette(customization.ringPaletteId), [customization.ringPaletteId]);
   const armyPreset = useMemo(() => getArmyPreset(customization.armyPresetId), [customization.armyPresetId]);
@@ -409,6 +473,13 @@ export default function App() {
     (sel: string | null) => {
       const ctrl = controllerRef.current;
       if (!ctrl) return;
+      if (replayFrames && replayFrames[replayPly]) {
+        const rf = replayFrames[replayPly];
+        const lastPair: [string, string] | null = rf.lastFrom && rf.lastTo ? [rf.lastFrom, rf.lastTo] : null;
+        ctrl.setHighlights(null, [], lastPair, null, null, null);
+        return;
+      }
+      const premovePair: [string, string] | null = premove ? [premove.from, premove.to] : null;
       if (stateRef.current.gameVariant === 'dama') {
         const ds = damaRef.current;
         const legal = sel
@@ -419,7 +490,7 @@ export default function App() {
           : [];
         const last = history.length > 0 ? history[history.length - 1] : null;
         const lastPair: [string, string] | null = last ? [last.from, last.to] : null;
-        ctrl.setHighlights(sel, legal, lastPair, ds.chainSquare);
+        ctrl.setHighlights(sel, legal, lastPair, ds.chainSquare, premovePair, hintSquares);
         return;
       }
       const chess = chessRef.current;
@@ -432,18 +503,39 @@ export default function App() {
       const last = history.length > 0 ? history[history.length - 1] : null;
       const lastPair: [string, string] | null = last ? [last.from, last.to] : null;
       const checkSq = chess.isCheck() ? findKingSquare(chess, chess.turn() as PieceColor) : null;
-      ctrl.setHighlights(sel, legal, lastPair, checkSq);
+      ctrl.setHighlights(sel, legal, lastPair, checkSq, premovePair, hintSquares);
     },
-    [history],
+    [history, premove, hintSquares, replayFrames, replayPly],
   );
 
   useEffect(() => {
     syncHighlights(selectedSquare);
-  }, [selectedSquare, fen, damaState, history, gameVariant, syncHighlights]);
+  }, [selectedSquare, fen, damaState, history, gameVariant, premove, hintSquares, replayFrames, replayPly, syncHighlights]);
 
-  // Live local clock ticker for active Firebase online matches
+  // Auto-advance 3D Replay playback
   useEffect(() => {
-    if (!onlineRoom || onlineRoom.status !== 'active' || onlineRoom.timeControlSeconds <= 0) {
+    if (!replayPlaying || !replayFrames) return;
+    if (replayPly >= replayFrames.length - 1) {
+      setReplayPlaying(false);
+      return;
+    }
+    const id = window.setTimeout(() => {
+      const next = replayPly + 1;
+      setReplayPly(next);
+      const frame = replayFrames[next];
+      if (frame) {
+        controllerRef.current?.syncBoardInstant(frame.pieces);
+        soundEngine.playSelect();
+      }
+    }, 950);
+    return () => clearTimeout(id);
+  }, [replayPlaying, replayFrames, replayPly]);
+
+  // Live local clock ticker + low-time warning tick + opponent disconnect monitor
+  useEffect(() => {
+    if (!onlineRoom || onlineRoom.status !== 'active') {
+      setOppOfflineSeconds(0);
+      lastClockTickSecRef.current = -1;
       if (onlineRoom) {
         setLiveClocks({
           w: onlineRoom.whiteClockMs / 1000,
@@ -454,10 +546,25 @@ export default function App() {
     }
 
     const updateTick = () => {
+      const oppSeenTs = myOnlineColor === 'w' ? onlineRoom.blackSeenAt : onlineRoom.whiteSeenAt;
+      const oppLastMs = oppSeenTs ? timestampToMs(oppSeenTs) : timestampToMs(onlineRoom.lastTurnAt);
+      const offlineSec = Math.max(0, Math.floor((Date.now() - oppLastMs) / 1000));
+      setOppOfflineSeconds(offlineSec);
+
+      if (onlineRoom.timeControlSeconds <= 0) {
+        return;
+      }
+
       const elapsedMs = Math.max(0, Date.now() - timestampToMs(onlineRoom.lastTurnAt));
       const wMs = onlineRoom.turn === 'w' ? Math.max(0, onlineRoom.whiteClockMs - elapsedMs) : onlineRoom.whiteClockMs;
       const bMs = onlineRoom.turn === 'b' ? Math.max(0, onlineRoom.blackClockMs - elapsedMs) : onlineRoom.blackClockMs;
       setLiveClocks({ w: wMs / 1000, b: bMs / 1000 });
+
+      const activeSec = Math.ceil((onlineRoom.turn === 'w' ? wMs : bMs) / 1000);
+      if (activeSec > 0 && activeSec <= 10 && activeSec !== lastClockTickSecRef.current) {
+        lastClockTickSecRef.current = activeSec;
+        soundEngine.playClockTick();
+      }
 
       if ((wMs <= 0 || bMs <= 0) && !timeoutClaimedRef.current) {
         timeoutClaimedRef.current = true;
@@ -470,7 +577,17 @@ export default function App() {
     updateTick();
     const id = window.setInterval(updateTick, 500);
     return () => clearInterval(id);
-  }, [onlineRoom]);
+  }, [onlineRoom, myOnlineColor]);
+
+  // Active online room presence heartbeat every 15s (powers 45s disconnect grace forfeiture)
+  useEffect(() => {
+    if (!onlineRoom || onlineRoom.status !== 'active' || !authUser) return;
+    void heartbeatActiveRoom(onlineRoom.roomCode, myOnlineColor);
+    const id = window.setInterval(() => {
+      void heartbeatActiveRoom(onlineRoom.roomCode, myOnlineColor);
+    }, 15000);
+    return () => clearInterval(id);
+  }, [onlineRoom?.roomCode, onlineRoom?.status, authUser, myOnlineColor]);
 
   // Detach active Firestore room subscription
   const detachRoom = useCallback((deleteIfWaiting = false) => {
@@ -539,12 +656,23 @@ export default function App() {
             setScreen('playing');
             setSelectedSquare(null);
             setPendingPromo(null);
+            setPremove(null);
+            setHintSquares(null);
+            setReplayFrames(null);
+            setReplayMeta(null);
+            setReplayPlaying(false);
             setHistory([]);
             setOutcome(parseOnlineOutcome(room));
+            if (room.moveCount === 0 && room.gameVariant !== 'dama') {
+              matchInitialFenRef.current = room.stateStr;
+            } else {
+              matchInitialFenRef.current = undefined;
+            }
 
             const ctrl = controllerRef.current;
             ctrl?.setTitleMode(false);
             ctrl?.setGameVariant(room.gameVariant);
+            ctrl?.clearTacticalMarks();
 
             if (room.gameVariant === 'dama') {
               const parsed = deserializeDamaState(room.stateStr);
@@ -610,7 +738,11 @@ export default function App() {
 
           const applyOnlineRatingResult = (parsedOutcome: GameOutcome) => {
             if (!uid) return;
-            void updateUserRatingOnMatchEnd(uid, room).then((res) => {
+            const currentMovesSan = history.map((m) => m.san);
+            void updateUserRatingOnMatchEnd(uid, room, {
+              movesSan: currentMovesSan.length > 0 ? currentMovesSan : undefined,
+              initialFen: matchInitialFenRef.current,
+            }).then((res) => {
               if (!res) return;
               setLastRatingDelta({ delta: res.delta, newRating: res.newRating });
               if (res.alreadyProcessed) return;
@@ -625,6 +757,10 @@ export default function App() {
                   draws: prev.draws + (parsedOutcome.winner === 'draw' ? 1 : 0),
                   winStreak: res.winStreak ?? prev.winStreak,
                   bestWinStreak: res.bestWinStreak ?? prev.bestWinStreak,
+                  dailyStreak: res.dailyStreak ?? prev.dailyStreak,
+                  variantRatings: res.variantRating
+                    ? { ...(prev.variantRatings ?? {}), [room.gameVariant]: res.variantRating }
+                    : prev.variantRatings,
                   lastRatedRoomCode: room.roomCode,
                 };
                 saveLocalProfile(updated);
@@ -789,7 +925,14 @@ export default function App() {
     setOnlineBusy(true);
     setOnlineError(null);
     try {
-      const code = await createOnlineRoom(nickname, gameVariant, timeControl, userProfile.rating);
+      const code = await createOnlineRoom(
+        nickname,
+        gameVariant,
+        timeControl,
+        userProfile.rating,
+        false,
+        timeControl > 0 ? incrementSeconds : 0,
+      );
       attachToRoom(code);
     } catch (err) {
       setOnlineError(err instanceof Error ? err.message : 'Could not create room.');
@@ -839,6 +982,7 @@ export default function App() {
         gameVariant,
         timeControl,
         100,
+        timeControl > 0 ? incrementSeconds : 0,
       );
       setQueueActivity(result.queueActivity);
       if (result.created) {
@@ -1126,9 +1270,15 @@ export default function App() {
     async (from: string, to: string, promotion?: PieceType) => {
       const room = stateRef.current.onlineRoom;
       if (!room || room.status !== 'active') return;
+      const incMs = room.timeControlSeconds > 0 ? (room.incrementSeconds ?? 0) * 1000 : 0;
       const elapsedMs = Math.max(0, Date.now() - timestampToMs(room.lastTurnAt));
-      const wMs = room.timeControlSeconds > 0 && room.turn === 'w' ? Math.max(0, room.whiteClockMs - elapsedMs) : room.whiteClockMs;
-      const bMs = room.timeControlSeconds > 0 && room.turn === 'b' ? Math.max(0, room.blackClockMs - elapsedMs) : room.blackClockMs;
+      const wMs = room.timeControlSeconds > 0 && room.turn === 'w'
+        ? Math.min(900000, Math.max(0, room.whiteClockMs - elapsedMs) + incMs)
+        : room.whiteClockMs;
+      const bMs = room.timeControlSeconds > 0 && room.turn === 'b'
+        ? Math.min(900000, Math.max(0, room.blackClockMs - elapsedMs) + incMs)
+        : room.blackClockMs;
+      setHintSquares(null);
 
       if (room.gameVariant === 'dama') {
         const res = applyDamaMove(damaRef.current, from, to);
@@ -1246,14 +1396,36 @@ export default function App() {
       }
 
       // Standard / Chess960 / KOTH / Three-Check
+      if (replayFrames) return;
       const chess = chessRef.current;
       const currentTurn = chess.turn() as PieceColor;
       if (st.mode === 'ai' && currentTurn !== 'w') return;
+
+      // Online premove queueing when it is opponent's turn
       if (st.mode === 'online') {
         if (!st.onlineRoom || st.onlineRoom.status !== 'active') return;
-        if (currentTurn !== st.myOnlineColor) return;
+        if (currentTurn !== st.myOnlineColor) {
+          const clickedPiece = chess.get(square as never);
+          if (st.selectedSquare && st.selectedSquare !== square) {
+            setPremove({ from: st.selectedSquare, to: square, promotion: 'q' });
+            setSelectedSquare(null);
+            soundEngine.playPremove();
+            flashNotice(`Premove queued: ${st.selectedSquare} → ${square}`);
+            return;
+          }
+          if (clickedPiece && clickedPiece.color === st.myOnlineColor) {
+            setPremove(null);
+            setSelectedSquare(square);
+            soundEngine.playSelect();
+          } else {
+            setPremove(null);
+            setSelectedSquare(null);
+          }
+          return;
+        }
       }
 
+      setHintSquares(null);
       const pieceOnSq = chess.get(square as never);
 
       if (st.selectedSquare) {
@@ -1285,8 +1457,135 @@ export default function App() {
         setSelectedSquare(null);
       }
     },
-    [commitOnlineMove, executeLocalChessMove, executeLocalDamaMove, flashNotice],
+    [commitOnlineMove, executeLocalChessMove, executeLocalDamaMove, flashNotice, replayFrames],
   );
+
+  // Execute queued premove automatically when opponent finishes their turn in online chess
+  useEffect(() => {
+    if (!premove || mode !== 'online' || !onlineRoom || onlineRoom.status !== 'active') return;
+    if (isDama || onlineRoom.turn !== myOnlineColor || animating || outcome) return;
+    const { from, to, promotion } = premove;
+    setPremove(null);
+    const chess = chessRef.current;
+    const legal = getLegalMovesForSquare(chess, from);
+    if (legal.some((m) => m.to === to)) {
+      void commitOnlineMove(from, to, promotion);
+    }
+  }, [premove, mode, onlineRoom, isDama, myOnlineColor, animating, outcome, commitOnlineMove]);
+
+  const handleRequestHint = useCallback(() => {
+    if (mode === 'online' || outcome || animating || aiThinking || replayFrames) return;
+    if (isDama) {
+      const mv = findBestDamaMove(damaRef.current, 'hard');
+      if (mv) {
+        setHintSquares([mv.from, mv.to]);
+        soundEngine.playHint();
+        flashNotice(`Hint: Move ${mv.from} → ${mv.to}`);
+      }
+      return;
+    }
+    const curFen = chessRef.current.fen();
+    const mv = findBestMove(curFen, 'medium');
+    if (mv) {
+      let label = `${mv.from} → ${mv.to}`;
+      try {
+        const temp = new Chess(curFen);
+        const applied = temp.move(mv);
+        if (applied?.san) label = `${applied.san} (${mv.from} → ${mv.to})`;
+      } catch {
+        // Fallback to coordinate notation
+      }
+      setHintSquares([mv.from, mv.to]);
+      soundEngine.playHint();
+      flashNotice(`Best move hint: ${label}`);
+    }
+  }, [mode, outcome, animating, aiThinking, replayFrames, isDama, flashNotice]);
+
+  const handlePuzzleSolved = useCallback((puzzleId: string) => {
+    setPuzzleProgress((prev) => {
+      const already = prev.solvedIds.includes(puzzleId);
+      const nextSolved = already ? prev.solvedIds : [...prev.solvedIds, puzzleId];
+      const today = getTodayIsoDate();
+      const { dailyStreak } = updateDailyStreak(prev.lastSolvedDate, prev.streak, today);
+      const nextStreak = already ? prev.streak : prev.streak + 1;
+      const next: PuzzleProgress = {
+        solvedIds: nextSolved,
+        streak: nextStreak,
+        bestStreak: Math.max(prev.bestStreak, nextStreak),
+        lastSolvedDate: today,
+      };
+      savePuzzleProgress(next);
+      setUserProfile((p) => {
+        const updated = {
+          ...p,
+          puzzlesSolved: nextSolved.length,
+          puzzleStreak: nextStreak,
+          dailyStreak: Math.max(p.dailyStreak ?? 0, dailyStreak),
+          lastPlayedDate: today,
+        };
+        saveLocalProfile(updated);
+        return updated;
+      });
+      void savePuzzleStatsToFirestore(nextSolved.length, nextStreak);
+      return next;
+    });
+  }, []);
+
+  const enterReplayFromMoves = useCallback(
+    (meta: {
+      white: string;
+      black: string;
+      movesSan: string[];
+      initialFen?: string;
+      variant: GameVariant;
+      outcome?: GameOutcome | null;
+    }) => {
+      if (meta.variant === 'dama' || meta.movesSan.length === 0) {
+        flashNotice('3D Replay is available for completed Chess matches with recorded moves.');
+        return;
+      }
+      const frames = buildReplayFrames(meta.movesSan, meta.initialFen);
+      setReplayMeta(meta);
+      setReplayFrames(frames);
+      setReplayPly(0);
+      setReplayPlaying(false);
+      setOutcome(null);
+      setSelectedSquare(null);
+      setHintSquares(null);
+      setShowProfile(false);
+      setScreen('playing');
+      const ctrl = controllerRef.current;
+      ctrl?.setTitleMode(false);
+      ctrl?.setGameVariant(meta.variant);
+      ctrl?.syncBoardInstant(frames[0].pieces);
+      ctrl?.focusCameraForColor('w', false);
+    },
+    [flashNotice],
+  );
+
+  const stepReplay = useCallback(
+    (targetPly: number) => {
+      if (!replayFrames) return;
+      const clamped = Math.max(0, Math.min(replayFrames.length - 1, targetPly));
+      setReplayPlaying(false);
+      setReplayPly(clamped);
+      const frame = replayFrames[clamped];
+      if (frame) {
+        controllerRef.current?.syncBoardInstant(frame.pieces);
+        soundEngine.playSelect();
+      }
+    },
+    [replayFrames],
+  );
+
+  const exitReplay = useCallback(() => {
+    setReplayPlaying(false);
+    setReplayFrames(null);
+    setReplayMeta(null);
+    setReplayPly(0);
+    setScreen('title');
+    controllerRef.current?.setTitleMode(true);
+  }, []);
 
   // Mount isolated Three.js canvas ONCE
   useEffect(() => {
@@ -1335,6 +1634,11 @@ export default function App() {
       setOutcome(null);
       setPendingPromo(null);
       setSelectedSquare(null);
+      setPremove(null);
+      setHintSquares(null);
+      setReplayFrames(null);
+      setReplayMeta(null);
+      setReplayPlaying(false);
       setHistory([]);
       checksStackRef.current = [];
       setWhiteChecks(0);
@@ -1345,8 +1649,10 @@ export default function App() {
       const ctrl = controllerRef.current;
       ctrl?.setTitleMode(false);
       ctrl?.setGameVariant(v);
+      ctrl?.clearTacticalMarks();
 
       if (v === 'dama') {
+        matchInitialFenRef.current = undefined;
         const init = createInitialDamaState();
         damaRef.current = init;
         damaHistoryStackRef.current = [];
@@ -1354,6 +1660,7 @@ export default function App() {
         ctrl?.syncBoardInstant(damaStateToBoardPieces(init));
       } else {
         const startFen = v === 'chess960' ? generateChess960Fen() : getInitialStateStrForVariant(v);
+        matchInitialFenRef.current = startFen;
         chessRef.current = new Chess(startFen);
         setFen(chessRef.current.fen());
         ctrl?.syncBoardInstant(getBoardPieces(chessRef.current));
@@ -1394,7 +1701,7 @@ export default function App() {
       const target = e.target as HTMLElement | null;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA')) return;
 
-      if (screen === 'title' && !showMultiplayer && !showSettings && !showCustomize) {
+      if (screen === 'title' && !showMultiplayer && !showSettings && !showCustomize && !showPuzzles && !showRules) {
         if (e.key === 'Enter' || e.key === ' ') {
           e.preventDefault();
           startLocalGame('local');
@@ -1407,7 +1714,9 @@ export default function App() {
         controllerRef.current?.resetCamera();
       }
       if (e.key === 'Escape') {
-        if (showProfile) setShowProfile(false);
+        if (showPuzzles) setShowPuzzles(false);
+        else if (showRules) setShowRules(false);
+        else if (showProfile) setShowProfile(false);
         else if (showCustomize) setShowCustomize(false);
         else if (showInspector) setShowInspector(false);
         else if (showSettings) setShowSettings(false);
@@ -1419,7 +1728,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [screen, showProfile, showMultiplayer, showSettings, showCustomize, showHistory, showEmotes, selectedSquare, startLocalGame]);
+  }, [screen, showPuzzles, showRules, showProfile, showMultiplayer, showSettings, showCustomize, showInspector, showHistory, showEmotes, selectedSquare, startLocalGame]);
 
   const handleUndo = () => {
     if (mode === 'online' || animating || aiThinking) return;
@@ -1511,9 +1820,15 @@ export default function App() {
     setOutcome(null);
     setLastRatingDelta(null);
     setSelectedSquare(null);
+    setPremove(null);
+    setHintSquares(null);
+    setReplayFrames(null);
+    setReplayMeta(null);
+    setReplayPlaying(false);
     setShowHistory(false);
     setShowEmotes(false);
     setScreen('title');
+    controllerRef.current?.clearTacticalMarks();
     controllerRef.current?.setTitleMode(true);
   };
 
@@ -1529,8 +1844,8 @@ export default function App() {
   };
 
   // Player & opponent display metadata for HUD perimeter strips
-  const topColor: PieceColor = mode === 'online' ? (playerColor === 'w' ? 'b' : 'w') : 'b';
-  const bottomColor: PieceColor = mode === 'online' ? playerColor : 'w';
+  const topColor: PieceColor = replayMeta ? 'b' : mode === 'online' ? (playerColor === 'w' ? 'b' : 'w') : 'b';
+  const bottomColor: PieceColor = replayMeta ? 'w' : mode === 'online' ? playerColor : 'w';
   const onlineNameFor = (c: PieceColor) => {
     if (!onlineRoom) return 'Waiting...';
     if (onlineRoom.whiteUid === onlineRoom.hostUid) {
@@ -1538,18 +1853,21 @@ export default function App() {
     }
     return c === 'b' ? onlineRoom.hostName : onlineRoom.guestName || 'Waiting...';
   };
-  const topName =
-    mode === 'online'
+  const diffShort = aiDifficulty === 'medium' ? 'MED' : aiDifficulty === 'hard' ? 'HARD' : 'EASY';
+  const topName = replayMeta
+    ? replayMeta.black
+    : mode === 'online'
       ? onlineNameFor(topColor)
       : mode === 'ai'
         ? isDama
-          ? `Opponent AI (${aiDifficulty.toUpperCase()})`
-          : `Skeletons (${aiDifficulty.toUpperCase()})`
+          ? `AI · ${diffShort}`
+          : `Skeletons · ${diffShort}`
         : isDama
           ? 'Player 2'
           : 'Skeletons';
-  const bottomName =
-    mode === 'online'
+  const bottomName = replayMeta
+    ? replayMeta.white
+    : mode === 'online'
       ? onlineNameFor(bottomColor)
       : mode === 'ai'
         ? isDama
@@ -1716,6 +2034,30 @@ export default function App() {
               </div>
             </div>
 
+            <div className="flex items-center gap-1.5 sm:gap-2 w-full">
+              <button
+                type="button"
+                onClick={() => setShowPuzzles(true)}
+                className="btn-secondary-iron flex-1 rounded-lg py-2 px-2.5 text-[11px] sm:text-xs font-semibold text-amber-200 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <span>Tactical Puzzles</span>
+                {puzzleProgress.solvedIds.length > 0 && (
+                  <span className="text-[10px] font-mono text-amber-300/90 tabular-nums">
+                    {puzzleProgress.solvedIds.length}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowRules(true)}
+                className="btn-secondary-iron flex-1 rounded-lg py-2 px-2.5 text-[11px] sm:text-xs font-semibold text-stone-200 inline-flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <BookOpen className="w-3.5 h-3.5 text-amber-300/90 shrink-0" />
+                <span>How to Play</span>
+              </button>
+            </div>
+
             <PWAInstallButton variant="title" />
 
             <p className="short-hide text-[11px] tracking-wide text-stone-200/85 drop-shadow-[0_2px_6px_rgba(0,0,0,0.9)] pt-0.5 text-center">
@@ -1787,7 +2129,13 @@ export default function App() {
                   </div>
                 </div>
                 {mode === 'online' && onlineRoom && (
-                  <div className="font-mono text-xs sm:text-base font-bold text-amber-100 tabular-nums pl-1.5 sm:pl-2 border-l border-amber-500/20 shrink-0">
+                  <div
+                    className={`font-mono text-xs sm:text-base font-bold tabular-nums pl-1.5 sm:pl-2 border-l border-amber-500/20 shrink-0 ${
+                      onlineRoom.timeControlSeconds > 0 && topClock <= 10 && turn === topColor && !outcome
+                        ? 'text-red-400 animate-pulse'
+                        : 'text-amber-100'
+                    }`}
+                  >
                     {formatClock(topClock, onlineRoom.timeControlSeconds === 0)}
                   </div>
                 )}
@@ -1873,7 +2221,7 @@ export default function App() {
             </div>
 
             {/* Compact top-edge status badges & notices (keeps middle of board completely clear!) */}
-            {(inCheck || damaMustCapture || aiThinking || notice || emoteToast) && (
+            {(inCheck || damaMustCapture || aiThinking || notice || emoteToast || premove || (mode === 'online' && onlineRoom?.status === 'active' && oppOfflineSeconds >= 20)) && (
               <div className="flex flex-wrap items-center justify-center gap-1.5 pointer-events-none">
                 {inCheck && !outcome && (
                   <div className="px-2.5 py-0.5 rounded-md bg-red-950/90 border border-red-400/60 font-display text-[11px] font-bold tracking-[0.16em] uppercase text-red-100">
@@ -1888,6 +2236,33 @@ export default function App() {
                 {aiThinking && (
                   <div className="panel-stone-subtle px-2.5 py-0.5 rounded-md text-[11px] text-amber-200 font-medium">
                     AI thinking...
+                  </div>
+                )}
+                {premove && mode === 'online' && !outcome && (
+                  <button
+                    type="button"
+                    onClick={() => setPremove(null)}
+                    className="pointer-events-auto px-2.5 py-0.5 rounded-md bg-indigo-950/90 border border-indigo-400/60 text-[11px] font-semibold text-indigo-100 hover:bg-indigo-900 cursor-pointer"
+                  >
+                    Premove: {premove.from} → {premove.to} · Click to cancel
+                  </button>
+                )}
+                {mode === 'online' && onlineRoom?.status === 'active' && oppOfflineSeconds >= 20 && (
+                  <div className="pointer-events-auto flex items-center gap-2 px-3 py-1 rounded-md bg-red-950/92 border border-red-400/60 text-[11px] text-red-100 font-semibold">
+                    <span>
+                      {oppOfflineSeconds >= 45
+                        ? 'Opponent disconnected (45s elapsed)'
+                        : `Opponent offline · Forfeit in ${Math.max(0, 45 - oppOfflineSeconds)}s`}
+                    </span>
+                    {oppOfflineSeconds >= 45 && (
+                      <button
+                        type="button"
+                        onClick={() => void claimRoomDisconnect(onlineRoom, myOnlineColor)}
+                        className="btn-primary-gold rounded px-2 py-0.5 text-[10px] font-bold cursor-pointer"
+                      >
+                        Claim Forfeit Win
+                      </button>
+                    )}
                   </div>
                 )}
                 {notice && (
@@ -2000,7 +2375,96 @@ export default function App() {
               {dockOpen ? 'Hide' : 'Controls'}
             </button>
 
-            {dockOpen && (
+            {dockOpen && replayFrames && replayMeta ? (
+              <div className="panel-stone rounded-xl px-3 py-2 w-full max-w-[780px] flex flex-wrap items-center justify-between gap-2 pointer-events-auto">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="text-[10px] uppercase tracking-wider font-bold text-amber-300 bg-amber-500/15 border border-amber-400/35 px-1.5 py-0.5 rounded shrink-0">
+                    3D Replay
+                  </span>
+                  <span className="text-xs text-stone-200 font-mono tabular-nums shrink-0">
+                    {replayPly} / {replayFrames.length - 1}
+                  </span>
+                  {replayFrames[replayPly]?.san && (
+                    <span className="text-xs font-bold text-amber-200 truncate">
+                      {replayFrames[replayPly].san}
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => stepReplay(0)}
+                    disabled={replayPly === 0}
+                    aria-label="First move"
+                    className="btn-secondary-iron rounded-lg p-1.5 cursor-pointer disabled:opacity-40"
+                  >
+                    <SkipBack className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => stepReplay(replayPly - 1)}
+                    disabled={replayPly === 0}
+                    aria-label="Previous move"
+                    className="btn-secondary-iron rounded-lg p-1.5 cursor-pointer disabled:opacity-40"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setReplayPlaying((p) => !p)}
+                    aria-label={replayPlaying ? 'Pause replay' : 'Play replay'}
+                    className="btn-primary-gold rounded-lg px-2.5 py-1.5 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    {replayPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => stepReplay(replayPly + 1)}
+                    disabled={replayPly >= replayFrames.length - 1}
+                    aria-label="Next move"
+                    className="btn-secondary-iron rounded-lg p-1.5 cursor-pointer disabled:opacity-40"
+                  >
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => stepReplay(replayFrames.length - 1)}
+                    disabled={replayPly >= replayFrames.length - 1}
+                    aria-label="Last move"
+                    className="btn-secondary-iron rounded-lg p-1.5 cursor-pointer disabled:opacity-40"
+                  >
+                    <SkipForward className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const pgn = buildPgn(replayMeta.movesSan, {
+                        white: replayMeta.white,
+                        black: replayMeta.black,
+                        variant: replayMeta.variant,
+                        outcome: replayMeta.outcome,
+                        initialFen: replayMeta.initialFen,
+                      });
+                      const ok = await copyTextSafely(pgn);
+                      flashNotice(ok ? 'PGN copied to clipboard!' : 'Could not copy PGN.');
+                    }}
+                    className="btn-secondary-iron rounded-lg px-2.5 py-1.5 text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Copy className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">PGN</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={exitReplay}
+                    className="btn-secondary-iron rounded-lg px-2.5 py-1.5 text-xs font-semibold cursor-pointer"
+                  >
+                    Exit
+                  </button>
+                </div>
+              </div>
+            ) : dockOpen && (
               <div className="panel-stone rounded-xl px-2.5 sm:px-3 py-1.5 sm:py-2 w-full max-w-[820px] flex flex-wrap items-center justify-between gap-1.5 sm:gap-2 pointer-events-auto">
                 <div className="flex items-center gap-2.5 min-w-0">
                   <div className="w-2.5 h-7 rounded-sm shrink-0" style={{ background: bottomAccentCss }} />
@@ -2055,7 +2519,13 @@ export default function App() {
                     </div>
                   </div>
                   {mode === 'online' && onlineRoom && (
-                    <div className="font-mono text-sm sm:text-base font-bold text-amber-100 tabular-nums pl-2 border-l border-amber-500/20">
+                    <div
+                      className={`font-mono text-sm sm:text-base font-bold tabular-nums pl-2 border-l border-amber-500/20 ${
+                        onlineRoom.timeControlSeconds > 0 && bottomClock <= 10 && turn === bottomColor && !outcome
+                          ? 'text-red-400 animate-pulse'
+                          : 'text-amber-100'
+                      }`}
+                    >
                       {formatClock(bottomClock, onlineRoom.timeControlSeconds === 0)}
                     </div>
                   )}
@@ -2074,6 +2544,16 @@ export default function App() {
 
                   {mode !== 'online' ? (
                     <>
+                      <button
+                        type="button"
+                        onClick={handleRequestHint}
+                        disabled={Boolean(outcome) || animating || aiThinking}
+                        title="Highlight best move hint"
+                        className="btn-secondary-iron rounded-lg px-2.5 py-1.5 text-xs font-semibold inline-flex items-center gap-1.5 text-sky-300 cursor-pointer disabled:opacity-40"
+                      >
+                        <Lightbulb className="w-3.5 h-3.5" />
+                        <span className="hidden sm:inline">Hint</span>
+                      </button>
                       <button
                         type="button"
                         onClick={handleUndo}
@@ -2147,6 +2627,8 @@ export default function App() {
       {showCustomize && (
         <CustomizeModal
           value={customization}
+          userProfile={userProfile}
+          puzzlesSolved={puzzleProgress.solvedIds.length}
           onChange={setCustomization}
           onOpenInspector={() => setShowInspector(true)}
           onClose={() => setShowCustomize(false)}
@@ -2159,6 +2641,16 @@ export default function App() {
           onClose={() => setShowInspector(false)}
         />
       )}
+
+      {showPuzzles && (
+        <PuzzlesModal
+          progress={puzzleProgress}
+          onSolved={handlePuzzleSolved}
+          onClose={() => setShowPuzzles(false)}
+        />
+      )}
+
+      {showRules && <RulesGuideModal onClose={() => setShowRules(false)} />}
 
       {showMultiplayer && (
         <MultiplayerModal
@@ -2173,6 +2665,21 @@ export default function App() {
           onGameVariantChange={setGameVariant}
           timeControl={timeControl}
           onTimeControlChange={setTimeControl}
+          incrementSeconds={incrementSeconds}
+          onIncrementSecondsChange={setIncrementSeconds}
+          onPlayBotFallback={() => {
+            clearTimeout(matchRevealTimerRef.current ?? undefined);
+            setQuickMatchSearching(false);
+            setSearchBroadened(false);
+            setQueueActivity(null);
+            setMatchedPreview(null);
+            detachRoom(true);
+            setOnlineRoom(null);
+            setShowMultiplayer(false);
+            const botDiff: AIDifficulty =
+              userProfile.rating >= 1500 ? 'hard' : userProfile.rating >= 1150 ? 'medium' : 'easy';
+            startLocalGame('ai', botDiff, true, gameVariant);
+          }}
           userEmail={authUser?.email ?? null}
           authBusy={authBusy}
           onSignIn={() => void handleSignIn()}
@@ -2216,6 +2723,16 @@ export default function App() {
         <ProfileModal
           userProfile={userProfile}
           userEmail={authUser?.email ?? null}
+          puzzlesSolved={puzzleProgress.solvedIds.length}
+          onReviewMatch={(entry) => {
+            enterReplayFromMoves({
+              white: entry.myColor === 'b' ? entry.opponentName : userProfile.username,
+              black: entry.myColor === 'b' ? userProfile.username : entry.opponentName,
+              movesSan: entry.movesSan ?? [],
+              initialFen: entry.initialFen,
+              variant: (entry.gameVariant as GameVariant) || 'standard',
+            });
+          }}
           onUpdateUsername={async (newName) => {
             await handleSaveUsername(newName);
           }}
@@ -2227,7 +2744,7 @@ export default function App() {
         />
       )}
 
-      {outcome && (
+      {outcome && !replayFrames && (
         <GameOverModal
           outcome={outcome}
           mode={mode}
@@ -2240,6 +2757,38 @@ export default function App() {
           ratingDelta={lastRatingDelta?.delta}
           newRating={lastRatingDelta?.newRating}
           onOpenProfile={() => setShowProfile(true)}
+          onReviewMatch={
+            !isDama && history.length > 0
+              ? () => {
+                  enterReplayFromMoves({
+                    white: bottomColor === 'w' ? bottomName : topName,
+                    black: bottomColor === 'b' ? bottomName : topName,
+                    movesSan: history.map((m) => m.san),
+                    initialFen: matchInitialFenRef.current,
+                    variant: gameVariant,
+                    outcome,
+                  });
+                }
+              : undefined
+          }
+          onCopyPgn={
+            !isDama && history.length > 0
+              ? async () => {
+                  const pgn = buildPgn(
+                    history.map((m) => m.san),
+                    {
+                      white: bottomColor === 'w' ? bottomName : topName,
+                      black: bottomColor === 'b' ? bottomName : topName,
+                      variant: gameVariant,
+                      outcome,
+                      initialFen: matchInitialFenRef.current,
+                    },
+                  );
+                  const ok = await copyTextSafely(pgn);
+                  flashNotice(ok ? 'PGN copied to clipboard!' : 'Could not copy PGN.');
+                }
+              : undefined
+          }
           onRestart={handleRestart}
           onRematch={() => {
             if (onlineRoom) void requestRoomRematch(onlineRoom);

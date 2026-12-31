@@ -1,4 +1,4 @@
-import { Award, Crown, Palette, RotateCcw, Swords, X } from 'lucide-react';
+import { Award, Copy, Crown, Palette, Play, RotateCcw, Swords, X } from 'lucide-react';
 import type {
   GameMode,
   GameOutcome,
@@ -181,6 +181,8 @@ export function GameOverModal({
   ratingDelta,
   newRating,
   onOpenProfile,
+  onReviewMatch,
+  onCopyPgn,
   onRestart,
   onRematch,
   onTitle,
@@ -196,6 +198,8 @@ export function GameOverModal({
   ratingDelta?: number;
   newRating?: number;
   onOpenProfile?: () => void;
+  onReviewMatch?: () => void;
+  onCopyPgn?: () => void;
   onRestart: () => void;
   onRematch: () => void;
   onTitle: () => void;
@@ -346,6 +350,30 @@ export function GameOverModal({
               <RotateCcw className="w-4 h-4" />
               Play Again
             </button>
+          )}
+          {(onReviewMatch || onCopyPgn) && (
+            <div className="grid grid-cols-2 gap-2">
+              {onReviewMatch && (
+                <button
+                  type="button"
+                  onClick={onReviewMatch}
+                  className="btn-secondary-iron rounded-lg py-2 px-3 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Play className="w-3.5 h-3.5 text-amber-400" />
+                  Review 3D
+                </button>
+              )}
+              {onCopyPgn && (
+                <button
+                  type="button"
+                  onClick={onCopyPgn}
+                  className="btn-secondary-iron rounded-lg py-2 px-3 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Copy className="w-3.5 h-3.5 text-sky-400" />
+                  Copy PGN
+                </button>
+              )}
+            </div>
           )}
           <button
             type="button"
