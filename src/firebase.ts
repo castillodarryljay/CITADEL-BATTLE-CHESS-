@@ -1,15 +1,41 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import {
+  doc,
+  enableNetwork,
+  getDocFromServer,
+  initializeFirestore,
+} from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
 
-// Pass the provisioned named Firestore database ID explicitly
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+// Use auto-detected long polling so mobile hotspots / CGNAT cellular links never stall on WebChannel drops
+export const db = initializeFirestore(
+  app,
+  {
+    experimentalAutoDetectLongPolling: true,
+  },
+  firebaseConfig.firestoreDatabaseId,
+);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+export async function reconnectFirestoreNetwork(refreshAuth = false): Promise<void> {
+  try {
+    await enableNetwork(db);
+  } catch {
+    // Ignore if already enabled or offline
+  }
+  if (refreshAuth && auth.currentUser) {
+    try {
+      await auth.currentUser.getIdToken(true);
+    } catch {
+      // Ignore transient token refresh failures
+    }
+  }
+}
 
 export enum OperationType {
   CREATE = 'create',

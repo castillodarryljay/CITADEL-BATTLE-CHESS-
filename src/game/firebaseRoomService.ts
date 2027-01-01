@@ -4,6 +4,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   limit,
   onSnapshot,
@@ -17,7 +18,8 @@ import {
   where,
   type Unsubscribe,
 } from 'firebase/firestore';
-import { auth, db, handleFirestoreError, OperationType } from '../firebase';
+import { auth, db, handleFirestoreError, OperationType, reconnectFirestoreNetwork } from '../firebase';
+import { runWithRetry } from './networkRetry';
 import { generateChess960Fen } from './chessVariants';
 import { createInitialDamaState, serializeDamaState } from './damaEngine';
 import {
@@ -206,6 +208,7 @@ export async function joinOnlineRoom(
         guestRating: rating,
         blackRating: rating,
         whiteRating: hostRating,
+        blackSeenAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
         lastTurnAt: serverTimestamp(),
       });
@@ -397,6 +400,7 @@ export async function trySwitchWaitingRoomToMatch(
         guestRating: rating,
         blackRating: rating,
         whiteRating: hostRating,
+        blackSeenAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
         lastTurnAt: serverTimestamp(),
       });
@@ -478,6 +482,22 @@ export async function deleteWaitingRoom(roomCode: string): Promise<void> {
   }
 }
 
+export async function fetchRoomFromServer(roomCode: string): Promise<FirebaseRoomDoc | null> {
+  if (!auth.currentUser) return null;
+  try {
+    const snap = await getDocFromServer(doc(db, 'rooms', roomCode));
+    if (!snap.exists()) return null;
+    return snap.data() as FirebaseRoomDoc;
+  } catch {
+    return null;
+  }
+}
+
+export interface CommitRoomMoveResult {
+  status: 'committed' | 'already_committed';
+  moveCount: number;
+}
+
 export async function commitRoomMove(
   room: FirebaseRoomDoc,
   payload: {
@@ -498,35 +518,128 @@ export async function commitRoomMove(
     status: 'active' | 'ended';
     winner: '' | PieceColor | 'draw';
     endReason: string;
+    incrementMs?: number;
   },
-): Promise<void> {
-  requireSignedInUser();
+  onRetry?: (nextAttempt: number, maxAttempts: number) => void,
+): Promise<CommitRoomMoveResult> {
+  const user = requireSignedInUser();
   const ref = doc(db, 'rooms', room.roomCode);
+  const expectedMoveCount = room.moveCount;
+  const moverSide: PieceColor = room.whiteUid === user.uid ? 'w' : 'b';
+  const safeFrom = payload.lastFrom.slice(0, 8);
+  const safeTo = payload.lastTo.slice(0, 8);
+  const safeSan = payload.lastSan.slice(0, 40);
+  const safePiece = payload.lastPiece.slice(0, 4);
+  const safeCaptured = (payload.lastCaptured ?? '').slice(0, 4);
+  const safeCapturedSq = (payload.lastCapturedSquare ?? '').slice(0, 40);
+  const safeFlags = (payload.lastFlags ?? '').slice(0, 8);
+  const safePromotion = (payload.lastPromotion ?? '').slice(0, 4);
+  const safeEndReason = payload.endReason.slice(0, 32);
+
   try {
-    await updateDoc(ref, {
-      stateStr: payload.stateStr,
-      turn: payload.turn,
-      whiteClockMs: Math.max(0, Math.min(900000, Math.round(payload.whiteClockMs))),
-      blackClockMs: Math.max(0, Math.min(900000, Math.round(payload.blackClockMs))),
-      whiteChecks: Math.max(0, Math.min(3, payload.whiteChecks)),
-      blackChecks: Math.max(0, Math.min(3, payload.blackChecks)),
-      moveCount: room.moveCount + 1,
-      lastFrom: payload.lastFrom.slice(0, 8),
-      lastTo: payload.lastTo.slice(0, 8),
-      lastSan: payload.lastSan.slice(0, 40),
-      lastPiece: payload.lastPiece.slice(0, 4),
-      lastCaptured: (payload.lastCaptured ?? '').slice(0, 4),
-      lastCapturedSquare: (payload.lastCapturedSquare ?? '').slice(0, 40),
-      lastFlags: (payload.lastFlags ?? '').slice(0, 8),
-      lastPromotion: (payload.lastPromotion ?? '').slice(0, 4),
-      status: payload.status,
-      winner: payload.winner,
-      endReason: payload.endReason.slice(0, 32),
-      drawOfferFrom: '',
-      updatedAt: serverTimestamp(),
-      lastTurnAt: serverTimestamp(),
-    });
+    return await runWithRetry(
+      async () => {
+        return await runTransaction(db, async (tx) => {
+          const snap = await tx.get(ref);
+          if (!snap.exists()) {
+            throw new Error('ROOM_CLOSED:Match room no longer exists.');
+          }
+          const fresh = snap.data() as FirebaseRoomDoc;
+
+          // Idempotency: if a hotspot drop swallowed the ACK of our move, it's already saved!
+          if (
+            fresh.moveCount === expectedMoveCount + 1 &&
+            fresh.lastFrom === safeFrom &&
+            fresh.lastTo === safeTo &&
+            fresh.stateStr === payload.stateStr
+          ) {
+            return { status: 'already_committed' as const, moveCount: fresh.moveCount };
+          }
+
+          if (fresh.status !== 'active') {
+            throw new Error('MATCH_ENDED:This match has already ended.');
+          }
+
+          const freshMyColor: PieceColor = fresh.whiteUid === user.uid ? 'w' : 'b';
+          const isParticipant = fresh.hostUid === user.uid || fresh.guestUid === user.uid;
+          if (!isParticipant) {
+            throw new Error('ROOM_CLOSED:You are not a participant in this room.');
+          }
+
+          if (fresh.turn !== freshMyColor || fresh.moveCount !== expectedMoveCount) {
+            throw new Error('STALE_TURN:Board updated — please wait for your turn.');
+          }
+
+          // Compute authoritative remaining clock against the server doc's lastTurnAt
+          const incMs =
+            fresh.timeControlSeconds > 0
+              ? (typeof payload.incrementMs === 'number'
+                  ? payload.incrementMs
+                  : (fresh.incrementSeconds ?? 0) * 1000)
+              : 0;
+          const elapsedMs = Math.max(0, Date.now() - timestampToMs(fresh.lastTurnAt));
+          const nextWhiteClockMs =
+            fresh.timeControlSeconds > 0 && fresh.turn === 'w'
+              ? Math.max(0, Math.min(900000, Math.round(Math.max(0, fresh.whiteClockMs - elapsedMs) + incMs)))
+              : Math.max(0, Math.min(900000, Math.round(fresh.whiteClockMs)));
+          const nextBlackClockMs =
+            fresh.timeControlSeconds > 0 && fresh.turn === 'b'
+              ? Math.max(0, Math.min(900000, Math.round(Math.max(0, fresh.blackClockMs - elapsedMs) + incMs)))
+              : Math.max(0, Math.min(900000, Math.round(fresh.blackClockMs)));
+
+          const presenceUpdate =
+            freshMyColor === 'w'
+              ? { whiteSeenAt: serverTimestamp() }
+              : { blackSeenAt: serverTimestamp() };
+
+          tx.update(ref, {
+            stateStr: payload.stateStr,
+            turn: payload.turn,
+            whiteClockMs: nextWhiteClockMs,
+            blackClockMs: nextBlackClockMs,
+            whiteChecks: Math.max(0, Math.min(3, payload.whiteChecks)),
+            blackChecks: Math.max(0, Math.min(3, payload.blackChecks)),
+            moveCount: fresh.moveCount + 1,
+            lastFrom: safeFrom,
+            lastTo: safeTo,
+            lastSan: safeSan,
+            lastPiece: safePiece,
+            lastCaptured: safeCaptured,
+            lastCapturedSquare: safeCapturedSq,
+            lastFlags: safeFlags,
+            lastPromotion: safePromotion,
+            status: payload.status,
+            winner: payload.winner,
+            endReason: safeEndReason,
+            drawOfferFrom: '',
+            ...presenceUpdate,
+            updatedAt: serverTimestamp(),
+            lastTurnAt: serverTimestamp(),
+          });
+
+          return { status: 'committed' as const, moveCount: fresh.moveCount + 1 };
+        });
+      },
+      {
+        maxAttempts: 4,
+        onRetry: async (nextAttempt, maxAttempts, kind) => {
+          onRetry?.(nextAttempt, maxAttempts);
+          await reconnectFirestoreNetwork(kind === 'auth');
+        },
+      },
+    );
   } catch (error) {
+    // Keep structured custom errors unwrapped so UI can display clear, accurate notices
+    if (
+      error instanceof Error &&
+      (error.message.startsWith('STALE_TURN:') ||
+        error.message.startsWith('MATCH_ENDED:') ||
+        error.message.startsWith('ROOM_CLOSED:'))
+    ) {
+      throw error;
+    }
+    // Keep moverSide referenced strictly for safety debug clarity
+    void moverSide;
     handleFirestoreError(error, OperationType.UPDATE, `rooms/${room.roomCode}`);
   }
 }
@@ -535,10 +648,17 @@ export async function offerRoomDraw(room: FirebaseRoomDoc, myColor: PieceColor):
   requireSignedInUser();
   const ref = doc(db, 'rooms', room.roomCode);
   try {
-    await updateDoc(ref, {
-      drawOfferFrom: myColor,
-      updatedAt: serverTimestamp(),
-    });
+    await runWithRetry(
+      () =>
+        updateDoc(ref, {
+          drawOfferFrom: myColor,
+          updatedAt: serverTimestamp(),
+        }),
+      {
+        maxAttempts: 3,
+        onRetry: async (_n, _m, kind) => reconnectFirestoreNetwork(kind === 'auth'),
+      },
+    );
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `rooms/${room.roomCode}`);
   }
@@ -548,20 +668,25 @@ export async function respondRoomDraw(room: FirebaseRoomDoc, accept: boolean): P
   requireSignedInUser();
   const ref = doc(db, 'rooms', room.roomCode);
   try {
-    if (accept) {
-      await updateDoc(ref, {
-        drawOfferFrom: '',
-        status: 'ended',
-        winner: 'draw',
-        endReason: 'agreement',
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      await updateDoc(ref, {
-        drawOfferFrom: '',
-        updatedAt: serverTimestamp(),
-      });
-    }
+    await runWithRetry(
+      () =>
+        accept
+          ? updateDoc(ref, {
+              drawOfferFrom: '',
+              status: 'ended',
+              winner: 'draw',
+              endReason: 'agreement',
+              updatedAt: serverTimestamp(),
+            })
+          : updateDoc(ref, {
+              drawOfferFrom: '',
+              updatedAt: serverTimestamp(),
+            }),
+      {
+        maxAttempts: 3,
+        onRetry: async (_n, _m, kind) => reconnectFirestoreNetwork(kind === 'auth'),
+      },
+    );
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `rooms/${room.roomCode}`);
   }
@@ -572,13 +697,20 @@ export async function resignRoom(room: FirebaseRoomDoc, myColor: PieceColor): Pr
   const ref = doc(db, 'rooms', room.roomCode);
   const winner: PieceColor = myColor === 'w' ? 'b' : 'w';
   try {
-    await updateDoc(ref, {
-      status: 'ended',
-      winner,
-      endReason: 'resign',
-      drawOfferFrom: '',
-      updatedAt: serverTimestamp(),
-    });
+    await runWithRetry(
+      () =>
+        updateDoc(ref, {
+          status: 'ended',
+          winner,
+          endReason: 'resign',
+          drawOfferFrom: '',
+          updatedAt: serverTimestamp(),
+        }),
+      {
+        maxAttempts: 3,
+        onRetry: async (_n, _m, kind) => reconnectFirestoreNetwork(kind === 'auth'),
+      },
+    );
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `rooms/${room.roomCode}`);
   }

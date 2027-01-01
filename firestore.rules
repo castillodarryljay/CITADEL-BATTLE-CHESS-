@@ -111,7 +111,8 @@ service cloud.firestore {
         && incoming().guestName.size() > 0 && incoming().guestName.size() <= 24
         && incoming().updatedAt == request.time
         && incoming().lastTurnAt == request.time
-        && changed.hasOnly(['guestUid', 'guestName', 'blackUid', 'status', 'guestRating', 'blackRating', 'whiteRating', 'updatedAt', 'lastTurnAt']);
+        && (!changed.hasAny(['blackSeenAt']) || incoming().blackSeenAt == request.time)
+        && changed.hasOnly(['guestUid', 'guestName', 'blackUid', 'status', 'guestRating', 'blackRating', 'whiteRating', 'blackSeenAt', 'updatedAt', 'lastTurnAt']);
     }
 
     function isHeartbeatAction() {
@@ -163,6 +164,8 @@ service cloud.firestore {
         && incoming().drawOfferFrom == ''
         && incoming().updatedAt == request.time
         && incoming().lastTurnAt == request.time
+        && (!changed.hasAny(['whiteSeenAt']) || (request.auth.uid == existing().whiteUid && incoming().whiteSeenAt == request.time))
+        && (!changed.hasAny(['blackSeenAt']) || (request.auth.uid == existing().blackUid && incoming().blackSeenAt == request.time))
         && (
           (incoming().status == 'active' && incoming().winner == '' && incoming().endReason == '')
           || (incoming().status == 'ended' && incoming().winner in ['w', 'b', 'draw'] && incoming().endReason.size() > 0)
@@ -173,6 +176,7 @@ service cloud.firestore {
           'lastFrom', 'lastTo', 'lastSan', 'lastPiece',
           'lastCaptured', 'lastCapturedSquare', 'lastFlags', 'lastPromotion',
           'status', 'winner', 'endReason', 'drawOfferFrom',
+          'whiteSeenAt', 'blackSeenAt',
           'updatedAt', 'lastTurnAt'
         ]);
     }
