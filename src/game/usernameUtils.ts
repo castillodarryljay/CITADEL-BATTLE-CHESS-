@@ -46,6 +46,13 @@ export function validateUsername(
 }
 
 export function sanitizeNickname(raw: string): string {
-  const cleaned = collapseUsername(raw).replace(/[^A-Za-z0-9 _-]/g, '').slice(0, USERNAME_MAX_LENGTH).trim();
-  return cleaned.length >= USERNAME_MIN_LENGTH ? cleaned : 'Commander';
+  const stripped = collapseUsername(raw)
+    .replace(/[^A-Za-z0-9 _-]/g, '')
+    .slice(0, USERNAME_MAX_LENGTH)
+    .replace(/^[\s_-]+|[\s_-]+$/g, '')
+    .trim();
+  if (stripped.length >= USERNAME_MIN_LENGTH && USERNAME_PATTERN.test(stripped) && USERNAME_KEY_PATTERN.test(normalizeUsernameKey(stripped))) {
+    return stripped;
+  }
+  return 'Commander';
 }

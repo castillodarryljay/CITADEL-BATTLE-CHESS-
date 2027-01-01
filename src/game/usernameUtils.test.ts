@@ -34,4 +34,7 @@ test('normalizeUsernameKey matches duplicates case-insensitively and across spac
 test('sanitizeNickname strips unsafe characters and falls back cleanly', () => {
   assert.equal(sanitizeNickname('  Hero/123!  '), 'Hero123');
   assert.equal(sanitizeNickname('!'), 'Commander');
+  assert.equal(sanitizeNickname('_A_'), 'Commander');
+  assert.equal(sanitizeNickname('---Player One___'), 'Player One');
+  assert.equal(validateUsername(sanitizeNickname('Darryl (PH)!')).ok, true);
 });

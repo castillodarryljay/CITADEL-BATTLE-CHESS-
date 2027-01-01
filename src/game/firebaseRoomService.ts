@@ -6,6 +6,7 @@ import {
   getDoc,
   getDocFromServer,
   getDocs,
+  getDocsFromServer,
   limit,
   onSnapshot,
   orderBy,
@@ -20,6 +21,11 @@ import {
 } from 'firebase/firestore';
 import { auth, db, handleFirestoreError, OperationType, reconnectFirestoreNetwork } from '../firebase';
 import { runWithRetry } from './networkRetry';
+import {
+  getEstimatedServerNowMs,
+  hasServerClockCalibration,
+  recordServerClockSample,
+} from './serverClock';
 import { generateChess960Fen } from './chessVariants';
 import { createInitialDamaState, serializeDamaState } from './damaEngine';
 import {
@@ -96,6 +102,96 @@ function requireSignedInUser() {
   return user;
 }
 
+let clockCalibrationPromise: Promise<void> | null = null;
+
+export async function calibrateServerClock(force = false): Promise<void> {
+  if (!force && hasServerClockCalibration()) return;
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return;
+  if (clockCalibrationPromise) {
+    await clockCalibrationPromise;
+    return;
+  }
+
+  clockCalibrationPromise = (async () => {
+    try {
+      const userRef = doc(db, 'users', user.uid);
+      const existing = await getDoc(userRef);
+      if (!existing.exists()) return;
+      const tStart = Date.now();
+      await updateDoc(userRef, { updatedAt: serverTimestamp() });
+      const freshSnap = await getDocFromServer(userRef);
+      const tEnd = Date.now();
+      if (freshSnap.exists()) {
+        const ts = freshSnap.data()?.updatedAt;
+        if (ts) {
+          recordServerClockSample(timestampToMs(ts), tStart, tEnd);
+        }
+      }
+    } catch {
+      // Non-fatal if offline or profile does not exist yet
+    }
+  })();
+
+  try {
+    await clockCalibrationPromise;
+  } finally {
+    clockCalibrationPromise = null;
+  }
+}
+
+export async function ensureUserProfileExists(fallbackName?: string): Promise<void> {
+  const user = auth.currentUser;
+  if (!user || !user.emailVerified) return;
+  const userRef = doc(db, 'users', user.uid);
+  const safeName = sanitizeNickname(fallbackName || user.displayName || 'Commander');
+  const safeKey = normalizeUsernameKey(safeName);
+
+  try {
+    await runWithRetry(
+      async () => {
+        const snap = await getDoc(userRef);
+        if (snap.exists()) {
+          if (!hasServerClockCalibration()) {
+            const tStart = Date.now();
+            await updateDoc(userRef, { updatedAt: serverTimestamp() });
+            const freshSnap = await getDocFromServer(userRef);
+            const tEnd = Date.now();
+            const ts = freshSnap.data()?.updatedAt;
+            if (ts) recordServerClockSample(timestampToMs(ts), tStart, tEnd);
+          }
+          return;
+        }
+        const tStart = Date.now();
+        await setDoc(userRef, {
+          uid: user.uid,
+          username: safeName,
+          usernameKey: safeKey,
+          rating: 1200,
+          peakRating: 1200,
+          wins: 0,
+          losses: 0,
+          draws: 0,
+          totalMatches: 0,
+          winStreak: 0,
+          bestWinStreak: 0,
+          updatedAt: serverTimestamp(),
+        });
+        const freshSnap = await getDocFromServer(userRef);
+        const tEnd = Date.now();
+        const ts = freshSnap.data()?.updatedAt;
+        if (ts) recordServerClockSample(timestampToMs(ts), tStart, tEnd);
+      },
+      {
+        maxAttempts: 2,
+        onRetry: async (_n, _m, kind) => reconnectFirestoreNetwork(kind === 'auth', true),
+      },
+    );
+  } catch {
+    // Non-fatal fallback; profile will still be created on match end or username save
+  }
+}
+
 export async function createOnlineRoom(
   nickname: string,
   gameVariant: GameVariant,
@@ -114,51 +210,72 @@ export async function createOnlineRoom(
     const roomCode = generateRoomCode();
     const ref = doc(db, 'rooms', roomCode);
     try {
-      const existing = await getDoc(ref);
-      if (existing.exists()) continue;
+      const created = await runWithRetry(
+        async () => {
+          const existing = await getDocFromServer(ref);
+          if (existing.exists()) return false;
 
-      await setDoc(ref, {
-        roomCode,
-        hostUid: user.uid,
-        hostName: safeName,
-        guestUid: '',
-        guestName: '',
-        whiteUid: user.uid,
-        blackUid: '',
-        hostRating: rating,
-        whiteRating: rating,
-        matchmaking: isMatchmaking,
-        gameVariant,
-        status: 'waiting',
-        stateStr: initialState,
-        turn: 'w',
-        timeControlSeconds,
-        incrementSeconds,
-        whiteClockMs: clockMs,
-        blackClockMs: clockMs,
-        whiteSeenAt: serverTimestamp(),
-        whiteChecks: 0,
-        blackChecks: 0,
-        moveCount: 0,
-        lastFrom: '',
-        lastTo: '',
-        lastSan: '',
-        lastPiece: '',
-        lastCaptured: '',
-        lastCapturedSquare: '',
-        lastFlags: '',
-        lastPromotion: '',
-        winner: '',
-        endReason: '',
-        drawOfferFrom: '',
-        rematchVotes: [],
-        lastEmoteFrom: '',
-        lastEmoteId: '',
-        lastEmoteNonce: 0,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-        lastTurnAt: serverTimestamp(),
-      });
+          const tStart = Date.now();
+          await setDoc(ref, {
+            roomCode,
+            hostUid: user.uid,
+            hostName: safeName,
+            guestUid: '',
+            guestName: '',
+            whiteUid: user.uid,
+            blackUid: '',
+            hostRating: rating,
+            whiteRating: rating,
+            matchmaking: isMatchmaking,
+            gameVariant,
+            status: 'waiting',
+            stateStr: initialState,
+            turn: 'w',
+            timeControlSeconds,
+            incrementSeconds,
+            whiteClockMs: clockMs,
+            blackClockMs: clockMs,
+            whiteSeenAt: serverTimestamp(),
+            whiteChecks: 0,
+            blackChecks: 0,
+            moveCount: 0,
+            lastFrom: '',
+            lastTo: '',
+            lastSan: '',
+            lastPiece: '',
+            lastCaptured: '',
+            lastCapturedSquare: '',
+            lastFlags: '',
+            lastPromotion: '',
+            winner: '',
+            endReason: '',
+            drawOfferFrom: '',
+            rematchVotes: [],
+            lastEmoteFrom: '',
+            lastEmoteId: '',
+            lastEmoteNonce: 0,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+            lastTurnAt: serverTimestamp(),
+          });
+          if (!hasServerClockCalibration()) {
+            try {
+              const snap = await getDocFromServer(ref);
+              const tEnd = Date.now();
+              const ts = snap.data()?.createdAt;
+              if (ts) recordServerClockSample(timestampToMs(ts), tStart, tEnd);
+            } catch {
+              // Ignore non-fatal clock sample failure
+            }
+          }
+          return true;
+        },
+        {
+          maxAttempts: 3,
+          onRetry: async (_n, _m, kind) => reconnectFirestoreNetwork(kind === 'auth', true),
+        },
+      );
+      if (!created) continue;
       return roomCode;
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, `rooms/${roomCode}`);
@@ -171,6 +288,7 @@ export async function joinOnlineRoom(
   rawCode: string,
   nickname: string,
   userRating: number = 1200,
+  options: { allowSelfWaiting?: boolean } = {},
 ): Promise<FirebaseRoomDoc> {
   const user = requireSignedInUser();
   const roomCode = rawCode.trim().toUpperCase();
@@ -182,51 +300,71 @@ export async function joinOnlineRoom(
   const ref = doc(db, 'rooms', roomCode);
 
   try {
-    const joinedRoom = await runTransaction(db, async (tx) => {
-      const snap = await tx.get(ref);
-      if (!snap.exists()) {
-        throw new Error(`ROOM_NOT_FOUND:Room ${roomCode} was not found.`);
-      }
-      const data = snap.data() as FirebaseRoomDoc;
+    const joinedRoom = await runWithRetry(
+      async () => {
+        return await runTransaction(db, async (tx) => {
+          const snap = await tx.get(ref);
+          if (!snap.exists()) {
+            throw new Error(`ROOM_NOT_FOUND:Room ${roomCode} was not found.`);
+          }
+          const data = snap.data() as FirebaseRoomDoc;
 
-      // Already a participant (reconnect / refresh)
-      if (data.hostUid === user.uid || data.guestUid === user.uid) {
-        return data;
-      }
+          // If host accidentally tries to join their own waiting room with the same Google account
+          if (data.hostUid === user.uid && data.status === 'waiting' && !options.allowSelfWaiting) {
+            throw new Error(
+              'SELF_JOIN:You created this room — sign in with a different Google account on the second device to play.',
+            );
+          }
 
-      if (data.status !== 'waiting' || data.guestUid !== '') {
-        throw new Error(`ROOM_FULL:Room ${roomCode} is already full or ended.`);
-      }
+          // Already a participant in active/ended room (reconnect / refresh)
+          if (data.hostUid === user.uid || data.guestUid === user.uid) {
+            return data;
+          }
 
-      const hostRating = typeof data.hostRating === 'number' ? data.hostRating : 1200;
+          if (data.status !== 'waiting' || data.guestUid !== '') {
+            throw new Error(`ROOM_FULL:Room ${roomCode} is already full or ended.`);
+          }
 
-      tx.update(ref, {
-        guestUid: user.uid,
-        guestName: safeName,
-        blackUid: user.uid,
-        status: 'active',
-        guestRating: rating,
-        blackRating: rating,
-        whiteRating: hostRating,
-        blackSeenAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-        lastTurnAt: serverTimestamp(),
-      });
+          const hostRating = typeof data.hostRating === 'number' ? data.hostRating : 1200;
 
-      return {
-        ...data,
-        guestUid: user.uid,
-        guestName: safeName,
-        blackUid: user.uid,
-        guestRating: rating,
-        blackRating: rating,
-        whiteRating: hostRating,
-        status: 'active' as const,
-      };
-    });
+          tx.update(ref, {
+            guestUid: user.uid,
+            guestName: safeName,
+            blackUid: user.uid,
+            status: 'active',
+            guestRating: rating,
+            blackRating: rating,
+            whiteRating: hostRating,
+            blackSeenAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+            lastTurnAt: serverTimestamp(),
+          });
+
+          return {
+            ...data,
+            guestUid: user.uid,
+            guestName: safeName,
+            blackUid: user.uid,
+            guestRating: rating,
+            blackRating: rating,
+            whiteRating: hostRating,
+            status: 'active' as const,
+          };
+        });
+      },
+      {
+        maxAttempts: 3,
+        onRetry: async (_n, _m, kind) => reconnectFirestoreNetwork(kind === 'auth', true),
+      },
+    );
     return joinedRoom;
   } catch (error) {
-    if (error instanceof Error && (error.message.startsWith('ROOM_NOT_FOUND:') || error.message.startsWith('ROOM_FULL:'))) {
+    if (
+      error instanceof Error &&
+      (error.message.startsWith('ROOM_NOT_FOUND:') ||
+        error.message.startsWith('ROOM_FULL:') ||
+        error.message.startsWith('SELF_JOIN:'))
+    ) {
       throw new Error(error.message.split(':').slice(1).join(':'));
     }
     handleFirestoreError(error, OperationType.UPDATE, `rooms/${roomCode}`);
@@ -239,7 +377,13 @@ async function fetchWaitingCandidates(): Promise<QueueCandidate[]> {
   const q = query(roomsRef, where('status', '==', 'waiting'), limit(30));
   let docs;
   try {
-    docs = await getDocs(q);
+    docs = await runWithRetry(
+      () => getDocsFromServer(q),
+      {
+        maxAttempts: 3,
+        onRetry: async (_n, _m, kind) => reconnectFirestoreNetwork(kind === 'auth', true),
+      },
+    );
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, 'rooms');
   }
@@ -270,8 +414,9 @@ export async function findBattleMatchmaking(
   incrementSeconds: TimeIncrementSeconds = 0,
 ): Promise<FindBattleResult> {
   const user = requireSignedInUser();
+  await calibrateServerClock();
   const candidates = await fetchWaitingCandidates();
-  const nowMs = Date.now();
+  const nowMs = getEstimatedServerNowMs();
 
   const queueActivity = countQueueActivity(candidates, {
     myUid: user.uid,
@@ -281,18 +426,21 @@ export async function findBattleMatchmaking(
     nowMs,
   });
 
-  const bestCandidate = selectBestQueueMatch(candidates, {
-    myUid: user.uid,
-    myRating: userRating,
-    gameVariant,
-    timeControlSeconds,
-    myWindow: maxRatingDiff,
-    nowMs,
-  });
+  // Try up to 3 best eligible candidates in case the top one was just claimed
+  let remainingCandidates = [...candidates];
+  for (let tries = 0; tries < 3; tries++) {
+    const bestCandidate = selectBestQueueMatch(remainingCandidates, {
+      myUid: user.uid,
+      myRating: userRating,
+      gameVariant,
+      timeControlSeconds,
+      myWindow: maxRatingDiff,
+      nowMs,
+    });
+    if (!bestCandidate) break;
 
-  if (bestCandidate) {
     try {
-      await joinOnlineRoom(bestCandidate.room.roomCode, nickname, userRating);
+      await joinOnlineRoom(bestCandidate.room.roomCode, nickname, userRating, { allowSelfWaiting: false });
       return {
         roomCode: bestCandidate.room.roomCode,
         created: false,
@@ -301,7 +449,9 @@ export async function findBattleMatchmaking(
         matchedHostName: bestCandidate.room.hostName || 'Opponent',
       };
     } catch {
-      // Another player claimed this room first; fall through to creating a waiting room
+      remainingCandidates = remainingCandidates.filter(
+        (c) => c.room.roomCode !== bestCandidate.room.roomCode,
+      );
     }
   }
 
@@ -334,7 +484,7 @@ export async function trySwitchWaitingRoomToMatch(
   const safeName = sanitizeNickname(nickname);
   const rating = Math.max(100, Math.min(4000, Math.round(userRating || 1200)));
   const candidates = await fetchWaitingCandidates();
-  const nowMs = Date.now();
+  const nowMs = getEstimatedServerNowMs();
 
   const queueActivity = countQueueActivity(candidates, {
     myUid: user.uid,
@@ -375,41 +525,48 @@ export async function trySwitchWaitingRoomToMatch(
   const oppRoomRef = doc(db, 'rooms', bestMatch.room.roomCode);
 
   try {
-    const didJoin = await runTransaction(db, async (tx) => {
-      const [mySnap, oppSnap] = await Promise.all([tx.get(myRoomRef), tx.get(oppRoomRef)]);
-      if (!oppSnap.exists()) return false;
-      const oppData = oppSnap.data() as FirebaseRoomDoc;
-      if (oppData.status !== 'waiting' || oppData.guestUid !== '' || oppData.matchmaking !== true) {
-        return false;
-      }
+    const didJoin = await runWithRetry(
+      async () =>
+        await runTransaction(db, async (tx) => {
+          const [mySnap, oppSnap] = await Promise.all([tx.get(myRoomRef), tx.get(oppRoomRef)]);
+          if (!oppSnap.exists()) return false;
+          const oppData = oppSnap.data() as FirebaseRoomDoc;
+          if (oppData.status !== 'waiting' || oppData.guestUid !== '' || oppData.matchmaking !== true) {
+            return false;
+          }
 
-      // If our own waiting room was already claimed by someone else, stay in our own room!
-      if (mySnap.exists()) {
-        const myData = mySnap.data() as FirebaseRoomDoc;
-        if (myData.status !== 'waiting' || myData.guestUid !== '') {
-          return false;
-        }
-      }
+          // If our own waiting room was already claimed by someone else, stay in our own room!
+          if (mySnap.exists()) {
+            const myData = mySnap.data() as FirebaseRoomDoc;
+            if (myData.status !== 'waiting' || myData.guestUid !== '') {
+              return false;
+            }
+          }
 
-      const hostRating = typeof oppData.hostRating === 'number' ? oppData.hostRating : 1200;
-      tx.update(oppRoomRef, {
-        guestUid: user.uid,
-        guestName: safeName,
-        blackUid: user.uid,
-        status: 'active',
-        guestRating: rating,
-        blackRating: rating,
-        whiteRating: hostRating,
-        blackSeenAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-        lastTurnAt: serverTimestamp(),
-      });
+          const hostRating = typeof oppData.hostRating === 'number' ? oppData.hostRating : 1200;
+          tx.update(oppRoomRef, {
+            guestUid: user.uid,
+            guestName: safeName,
+            blackUid: user.uid,
+            status: 'active',
+            guestRating: rating,
+            blackRating: rating,
+            whiteRating: hostRating,
+            blackSeenAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+            lastTurnAt: serverTimestamp(),
+          });
 
-      if (mySnap.exists()) {
-        tx.delete(myRoomRef);
-      }
-      return true;
-    });
+          if (mySnap.exists()) {
+            tx.delete(myRoomRef);
+          }
+          return true;
+        }),
+      {
+        maxAttempts: 2,
+        onRetry: async (_n, _m, kind) => reconnectFirestoreNetwork(kind === 'auth', true),
+      },
+    );
 
     if (didJoin) {
       return {
@@ -570,14 +727,15 @@ export async function commitRoomMove(
             throw new Error('STALE_TURN:Board updated — please wait for your turn.');
           }
 
-          // Compute authoritative remaining clock against the server doc's lastTurnAt
+          // Compute authoritative remaining clock against the server doc's lastTurnAt (using calibrated server time)
+          const turnChanged = payload.turn !== fresh.turn;
           const incMs =
-            fresh.timeControlSeconds > 0
+            fresh.timeControlSeconds > 0 && turnChanged
               ? (typeof payload.incrementMs === 'number'
                   ? payload.incrementMs
                   : (fresh.incrementSeconds ?? 0) * 1000)
               : 0;
-          const elapsedMs = Math.max(0, Date.now() - timestampToMs(fresh.lastTurnAt));
+          const elapsedMs = Math.max(0, getEstimatedServerNowMs() - timestampToMs(fresh.lastTurnAt));
           const nextWhiteClockMs =
             fresh.timeControlSeconds > 0 && fresh.turn === 'w'
               ? Math.max(0, Math.min(900000, Math.round(Math.max(0, fresh.whiteClockMs - elapsedMs) + incMs)))
@@ -624,7 +782,7 @@ export async function commitRoomMove(
         maxAttempts: 4,
         onRetry: async (nextAttempt, maxAttempts, kind) => {
           onRetry?.(nextAttempt, maxAttempts);
-          await reconnectFirestoreNetwork(kind === 'auth');
+          await reconnectFirestoreNetwork(kind === 'auth', true);
         },
       },
     );
@@ -656,7 +814,7 @@ export async function offerRoomDraw(room: FirebaseRoomDoc, myColor: PieceColor):
         }),
       {
         maxAttempts: 3,
-        onRetry: async (_n, _m, kind) => reconnectFirestoreNetwork(kind === 'auth'),
+        onRetry: async (_n, _m, kind) => reconnectFirestoreNetwork(kind === 'auth', true),
       },
     );
   } catch (error) {
@@ -684,7 +842,7 @@ export async function respondRoomDraw(room: FirebaseRoomDoc, accept: boolean): P
             }),
       {
         maxAttempts: 3,
-        onRetry: async (_n, _m, kind) => reconnectFirestoreNetwork(kind === 'auth'),
+        onRetry: async (_n, _m, kind) => reconnectFirestoreNetwork(kind === 'auth', true),
       },
     );
   } catch (error) {
@@ -708,7 +866,7 @@ export async function resignRoom(room: FirebaseRoomDoc, myColor: PieceColor): Pr
         }),
       {
         maxAttempts: 3,
-        onRetry: async (_n, _m, kind) => reconnectFirestoreNetwork(kind === 'auth'),
+        onRetry: async (_n, _m, kind) => reconnectFirestoreNetwork(kind === 'auth', true),
       },
     );
   } catch (error) {
@@ -720,16 +878,34 @@ export async function claimRoomTimeout(room: FirebaseRoomDoc): Promise<void> {
   requireSignedInUser();
   if (room.timeControlSeconds <= 0 || room.status !== 'active') return;
   const ref = doc(db, 'rooms', room.roomCode);
-  const winner: PieceColor = room.turn === 'w' ? 'b' : 'w';
   try {
-    await updateDoc(ref, {
-      status: 'ended',
-      winner,
-      endReason: 'timeout',
-      whiteClockMs: room.turn === 'w' ? 0 : room.whiteClockMs,
-      blackClockMs: room.turn === 'b' ? 0 : room.blackClockMs,
-      updatedAt: serverTimestamp(),
-    });
+    await runWithRetry(
+      () =>
+        runTransaction(db, async (tx) => {
+          const snap = await tx.get(ref);
+          if (!snap.exists()) return;
+          const fresh = snap.data() as FirebaseRoomDoc;
+          if (fresh.status !== 'active' || fresh.timeControlSeconds <= 0) return;
+
+          const elapsedMs = Math.max(0, getEstimatedServerNowMs() - timestampToMs(fresh.lastTurnAt));
+          const activeClock = fresh.turn === 'w' ? fresh.whiteClockMs : fresh.blackClockMs;
+          if (activeClock - elapsedMs > 500) return;
+
+          const winner: PieceColor = fresh.turn === 'w' ? 'b' : 'w';
+          tx.update(ref, {
+            status: 'ended',
+            winner,
+            endReason: 'timeout',
+            whiteClockMs: fresh.turn === 'w' ? 0 : fresh.whiteClockMs,
+            blackClockMs: fresh.turn === 'b' ? 0 : fresh.blackClockMs,
+            updatedAt: serverTimestamp(),
+          });
+        }),
+      {
+        maxAttempts: 3,
+        onRetry: async (_n, _m, kind) => reconnectFirestoreNetwork(kind === 'auth', true),
+      },
+    );
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `rooms/${room.roomCode}`);
   }
@@ -739,7 +915,14 @@ export async function heartbeatActiveRoom(roomCode: string, myColor: PieceColor)
   if (!auth.currentUser) return;
   const ref = doc(db, 'rooms', roomCode);
   try {
+    const tStart = Date.now();
     await updateDoc(ref, myColor === 'w' ? { whiteSeenAt: serverTimestamp() } : { blackSeenAt: serverTimestamp() });
+    if (!hasServerClockCalibration()) {
+      const snap = await getDocFromServer(ref);
+      const tEnd = Date.now();
+      const ts = myColor === 'w' ? snap.data()?.whiteSeenAt : snap.data()?.blackSeenAt;
+      if (ts) recordServerClockSample(timestampToMs(ts), tStart, tEnd);
+    }
   } catch {
     // Ignore transient heartbeat errors if room already ended
   }
@@ -750,12 +933,25 @@ export async function claimRoomDisconnect(room: FirebaseRoomDoc, myColor: PieceC
   if (room.status !== 'active') return;
   const ref = doc(db, 'rooms', room.roomCode);
   try {
-    await updateDoc(ref, {
-      status: 'ended',
-      winner: myColor,
-      endReason: 'disconnect',
-      updatedAt: serverTimestamp(),
-    });
+    await runWithRetry(
+      () =>
+        runTransaction(db, async (tx) => {
+          const snap = await tx.get(ref);
+          if (!snap.exists()) return;
+          const fresh = snap.data() as FirebaseRoomDoc;
+          if (fresh.status !== 'active') return;
+          tx.update(ref, {
+            status: 'ended',
+            winner: myColor,
+            endReason: 'disconnect',
+            updatedAt: serverTimestamp(),
+          });
+        }),
+      {
+        maxAttempts: 3,
+        onRetry: async (_n, _m, kind) => reconnectFirestoreNetwork(kind === 'auth', true),
+      },
+    );
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `rooms/${room.roomCode}`);
   }
@@ -765,59 +961,89 @@ export async function sendRoomEmote(room: FirebaseRoomDoc, emoteId: string): Pro
   const user = requireSignedInUser();
   const ref = doc(db, 'rooms', room.roomCode);
   try {
-    await updateDoc(ref, {
-      lastEmoteFrom: user.uid,
-      lastEmoteId: emoteId,
-      lastEmoteNonce: (room.lastEmoteNonce ?? 0) + 1,
-      updatedAt: serverTimestamp(),
-    });
-  } catch (error) {
-    handleFirestoreError(error, OperationType.UPDATE, `rooms/${room.roomCode}`);
+    await runWithRetry(
+      () =>
+        updateDoc(ref, {
+          lastEmoteFrom: user.uid,
+          lastEmoteId: emoteId,
+          lastEmoteNonce: (room.lastEmoteNonce ?? 0) + 1,
+          updatedAt: serverTimestamp(),
+        }),
+      {
+        maxAttempts: 2,
+        onRetry: async (_n, _m, kind) => reconnectFirestoreNetwork(kind === 'auth', true),
+      },
+    );
+  } catch {
+    // Ignore non-fatal emote send drops so gameplay is uninterrupted
   }
 }
 
 export async function requestRoomRematch(room: FirebaseRoomDoc): Promise<void> {
   const user = requireSignedInUser();
   const ref = doc(db, 'rooms', room.roomCode);
-  const votes = Array.isArray(room.rematchVotes) ? room.rematchVotes : [];
-  if (votes.includes(user.uid)) return;
 
   try {
-    if (votes.length === 0) {
-      await updateDoc(ref, {
-        rematchVotes: [user.uid],
-        updatedAt: serverTimestamp(),
-      });
-    } else {
-      const resetState = getInitialStateStrForVariant(room.gameVariant);
-      const clockMs = room.timeControlSeconds * 1000;
-      await updateDoc(ref, {
-        rematchVotes: [],
-        status: 'active',
-        whiteUid: room.blackUid,
-        blackUid: room.whiteUid,
-        stateStr: resetState,
-        turn: 'w',
-        whiteClockMs: clockMs,
-        blackClockMs: clockMs,
-        whiteChecks: 0,
-        blackChecks: 0,
-        moveCount: 0,
-        lastFrom: '',
-        lastTo: '',
-        lastSan: '',
-        lastPiece: '',
-        lastCaptured: '',
-        lastCapturedSquare: '',
-        lastFlags: '',
-        lastPromotion: '',
-        winner: '',
-        endReason: '',
-        drawOfferFrom: '',
-        updatedAt: serverTimestamp(),
-        lastTurnAt: serverTimestamp(),
-      });
-    }
+    await runWithRetry(
+      () =>
+        runTransaction(db, async (tx) => {
+          const snap = await tx.get(ref);
+          if (!snap.exists()) return;
+          const fresh = snap.data() as FirebaseRoomDoc;
+          if (fresh.status !== 'ended' || !fresh.guestUid) return;
+
+          const votes = Array.isArray(fresh.rematchVotes) ? fresh.rematchVotes : [];
+          if (votes.includes(user.uid)) return;
+
+          if (votes.length === 0) {
+            tx.update(ref, {
+              rematchVotes: [user.uid],
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            const resetState = getInitialStateStrForVariant(fresh.gameVariant);
+            const clockMs = fresh.timeControlSeconds * 1000;
+            const prevWhiteRating =
+              typeof fresh.whiteRating === 'number' ? fresh.whiteRating : fresh.hostRating ?? 1200;
+            const prevBlackRating =
+              typeof fresh.blackRating === 'number' ? fresh.blackRating : fresh.guestRating ?? 1200;
+            tx.update(ref, {
+              rematchVotes: [],
+              status: 'active',
+              whiteUid: fresh.blackUid,
+              blackUid: fresh.whiteUid,
+              whiteRating: prevBlackRating,
+              blackRating: prevWhiteRating,
+              stateStr: resetState,
+              turn: 'w',
+              whiteClockMs: clockMs,
+              blackClockMs: clockMs,
+              whiteChecks: 0,
+              blackChecks: 0,
+              moveCount: 0,
+              lastFrom: '',
+              lastTo: '',
+              lastSan: '',
+              lastPiece: '',
+              lastCaptured: '',
+              lastCapturedSquare: '',
+              lastFlags: '',
+              lastPromotion: '',
+              winner: '',
+              endReason: '',
+              drawOfferFrom: '',
+              whiteSeenAt: serverTimestamp(),
+              blackSeenAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+              lastTurnAt: serverTimestamp(),
+            });
+          }
+        }),
+      {
+        maxAttempts: 3,
+        onRetry: async (_n, _m, kind) => reconnectFirestoreNetwork(kind === 'auth', true),
+      },
+    );
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `rooms/${room.roomCode}`);
   }
@@ -850,67 +1076,74 @@ export async function verifyAndSaveUsername(rawUsername: string): Promise<string
   const userRef = doc(db, 'users', user.uid);
 
   try {
-    await runTransaction(db, async (tx) => {
-      const [usernameSnap, userSnap] = await Promise.all([
-        tx.get(usernameRef),
-        tx.get(userRef),
-      ]);
+    await runWithRetry(
+      () =>
+        runTransaction(db, async (tx) => {
+          const [usernameSnap, userSnap] = await Promise.all([
+            tx.get(usernameRef),
+            tx.get(userRef),
+          ]);
 
-      if (usernameSnap.exists()) {
-        const ownerUid = usernameSnap.data()?.uid;
-        if (ownerUid && ownerUid !== user.uid) {
-          throw new Error(`DUPLICATE_USERNAME:Username "${cleanName}" is already taken by another player. Please choose a different username.`);
-        }
-      }
+          if (usernameSnap.exists()) {
+            const ownerUid = usernameSnap.data()?.uid;
+            if (ownerUid && ownerUid !== user.uid) {
+              throw new Error(`DUPLICATE_USERNAME:Username "${cleanName}" is already taken by another player. Please choose a different username.`);
+            }
+          }
 
-      const prevData = userSnap.exists() ? userSnap.data() : null;
-      const rawOldKey =
-        typeof prevData?.usernameKey === 'string' && prevData.usernameKey
-          ? prevData.usernameKey
-          : typeof prevData?.username === 'string' && prevData.username
-            ? normalizeUsernameKey(prevData.username)
-            : null;
+          const prevData = userSnap.exists() ? userSnap.data() : null;
+          const rawOldKey =
+            typeof prevData?.usernameKey === 'string' && prevData.usernameKey
+              ? prevData.usernameKey
+              : typeof prevData?.username === 'string' && prevData.username
+                ? normalizeUsernameKey(prevData.username)
+                : null;
 
-      let oldUsernameRef = null as ReturnType<typeof doc> | null;
-      let shouldDeleteOld = false;
-      if (rawOldKey && rawOldKey !== newKey && /^[a-z0-9](?:[a-z0-9_-]{0,22}[a-z0-9])$/.test(rawOldKey)) {
-        oldUsernameRef = doc(db, 'usernames', rawOldKey);
-        const oldSnap = await tx.get(oldUsernameRef);
-        shouldDeleteOld = oldSnap.exists() && oldSnap.data()?.uid === user.uid;
-      }
+          let oldUsernameRef = null as ReturnType<typeof doc> | null;
+          let shouldDeleteOld = false;
+          if (rawOldKey && rawOldKey !== newKey && /^[a-z0-9](?:[a-z0-9_-]{0,22}[a-z0-9])$/.test(rawOldKey)) {
+            oldUsernameRef = doc(db, 'usernames', rawOldKey);
+            const oldSnap = await tx.get(oldUsernameRef);
+            shouldDeleteOld = oldSnap.exists() && oldSnap.data()?.uid === user.uid;
+          }
 
-      tx.set(usernameRef, {
-        uid: user.uid,
-        updatedAt: serverTimestamp(),
-      });
+          tx.set(usernameRef, {
+            uid: user.uid,
+            updatedAt: serverTimestamp(),
+          });
 
-      if (oldUsernameRef && shouldDeleteOld) {
-        tx.delete(oldUsernameRef);
-      }
+          if (oldUsernameRef && shouldDeleteOld) {
+            tx.delete(oldUsernameRef);
+          }
 
-      if (userSnap.exists()) {
-        tx.update(userRef, {
-          username: cleanName,
-          usernameKey: newKey,
-          updatedAt: serverTimestamp(),
-        });
-      } else {
-        tx.set(userRef, {
-          uid: user.uid,
-          username: cleanName,
-          usernameKey: newKey,
-          rating: 1200,
-          peakRating: 1200,
-          wins: 0,
-          losses: 0,
-          draws: 0,
-          totalMatches: 0,
-          winStreak: 0,
-          bestWinStreak: 0,
-          updatedAt: serverTimestamp(),
-        });
-      }
-    });
+          if (userSnap.exists()) {
+            tx.update(userRef, {
+              username: cleanName,
+              usernameKey: newKey,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            tx.set(userRef, {
+              uid: user.uid,
+              username: cleanName,
+              usernameKey: newKey,
+              rating: 1200,
+              peakRating: 1200,
+              wins: 0,
+              losses: 0,
+              draws: 0,
+              totalMatches: 0,
+              winStreak: 0,
+              bestWinStreak: 0,
+              updatedAt: serverTimestamp(),
+            });
+          }
+        }),
+      {
+        maxAttempts: 3,
+        onRetry: async (_n, _m, kind) => reconnectFirestoreNetwork(kind === 'auth', true),
+      },
+    );
 
     return cleanName;
   } catch (error) {
@@ -1007,126 +1240,143 @@ export async function updateUserRatingOnMatchEnd(
     : (typeof room.whiteRating === 'number' ? room.whiteRating : 1200);
 
   const oppName = isWhite ? (room.guestName || 'Opponent') : (room.hostName || 'Opponent');
-
   const userRef = doc(db, 'users', myUid);
-  try {
-    const userSnap = await getDoc(userRef);
-    const prevProfile = userSnap.exists() ? userSnap.data() : null;
-    const currentTotal = prevProfile?.totalMatches ?? 0;
-    const kFactor = getKFactor(currentTotal, myPrevRating);
-    const { delta, newRating } = calculateEloDelta(myPrevRating, oppPrevRating, outcome, kFactor);
 
-    // Prevent duplicate processing on the same room and move count
-    if (prevProfile?.lastRatedRoomCode === room.roomCode && prevProfile?.lastMoveCount === room.moveCount) {
-      return {
-        delta,
-        newRating: prevProfile.rating ?? newRating,
+  try {
+    const res = await runWithRetry(
+      () =>
+        runTransaction(db, async (tx) => {
+          const userSnap = await tx.get(userRef);
+          const prevProfile = userSnap.exists() ? userSnap.data() : null;
+          const currentTotal = prevProfile?.totalMatches ?? 0;
+          const baseRating = typeof prevProfile?.rating === 'number' ? prevProfile.rating : myPrevRating;
+          const kFactor = getKFactor(currentTotal, baseRating);
+          const { delta, newRating } = calculateEloDelta(baseRating, oppPrevRating, outcome, kFactor);
+
+          // Prevent duplicate processing on the same room and move count
+          if (
+            prevProfile?.lastRatedRoomCode === room.roomCode &&
+            prevProfile?.lastMoveCount === room.moveCount
+          ) {
+            return {
+              delta,
+              newRating: prevProfile.rating ?? newRating,
+              opponentName: oppName,
+              opponentRating: oppPrevRating,
+              alreadyProcessed: true,
+              winStreak: prevProfile.winStreak ?? 0,
+              bestWinStreak: prevProfile.bestWinStreak ?? 0,
+              dailyStreak: prevProfile.dailyStreak ?? 0,
+              kFactor,
+            };
+          }
+
+          const currentWins = prevProfile?.wins ?? 0;
+          const currentLosses = prevProfile?.losses ?? 0;
+          const currentDraws = prevProfile?.draws ?? 0;
+          const currentPeak = prevProfile?.peakRating ?? baseRating;
+          const currentStreak = prevProfile?.winStreak ?? 0;
+          const bestStreak = prevProfile?.bestWinStreak ?? 0;
+
+          const nextWins = currentWins + (outcome === 'win' ? 1 : 0);
+          const nextLosses = currentLosses + (outcome === 'loss' ? 1 : 0);
+          const nextDraws = currentDraws + (outcome === 'draw' ? 1 : 0);
+          const nextStreak = outcome === 'win' ? currentStreak + 1 : outcome === 'loss' ? 0 : currentStreak;
+          const nextBestStreak = Math.max(bestStreak, nextStreak);
+          const nextPeak = Math.max(currentPeak, newRating);
+
+          const prevVariantMap =
+            prevProfile?.variantRatings && typeof prevProfile.variantRatings === 'object'
+              ? (prevProfile.variantRatings as Record<string, number>)
+              : {};
+          const prevVarRating =
+            typeof prevVariantMap[room.gameVariant] === 'number' ? prevVariantMap[room.gameVariant] : 1200;
+          const varDelta = calculateEloDelta(prevVarRating, oppPrevRating, outcome, kFactor);
+          const nextVariantRatings = {
+            ...prevVariantMap,
+            [room.gameVariant]: varDelta.newRating,
+          };
+
+          const { dailyStreak, lastPlayedDate } = updateDailyStreak(
+            typeof prevProfile?.lastPlayedDate === 'string' ? prevProfile.lastPlayedDate : undefined,
+            typeof prevProfile?.dailyStreak === 'number' ? prevProfile.dailyStreak : 0,
+          );
+
+          const resolvedUsername = sanitizeNickname(
+            typeof prevProfile?.username === 'string' && prevProfile.username
+              ? prevProfile.username
+              : (isWhite ? room.hostName : room.guestName) || 'Commander',
+          );
+          const resolvedKey = normalizeUsernameKey(resolvedUsername);
+
+          tx.set(
+            userRef,
+            {
+              uid: myUid,
+              username: resolvedUsername,
+              usernameKey: resolvedKey,
+              rating: newRating,
+              peakRating: nextPeak,
+              wins: nextWins,
+              losses: nextLosses,
+              draws: nextDraws,
+              totalMatches: currentTotal + 1,
+              winStreak: nextStreak,
+              bestWinStreak: nextBestStreak,
+              lastRatedRoomCode: room.roomCode,
+              lastMoveCount: room.moveCount,
+              variantRatings: nextVariantRatings,
+              dailyStreak,
+              lastPlayedDate,
+              updatedAt: serverTimestamp(),
+            },
+            { merge: true },
+          );
+
+          return {
+            delta,
+            newRating,
+            opponentName: oppName,
+            opponentRating: oppPrevRating,
+            alreadyProcessed: false,
+            winStreak: nextStreak,
+            bestWinStreak: nextBestStreak,
+            dailyStreak,
+            kFactor,
+            variantRating: varDelta.newRating,
+          };
+        }),
+      {
+        maxAttempts: 3,
+        onRetry: async (_n, _m, kind) => reconnectFirestoreNetwork(kind === 'auth', true),
+      },
+    );
+
+    if (!res.alreadyProcessed) {
+      // Save match entry (with replay moves if available) to local history
+      const historyItem: MatchHistoryEntry = {
+        id: `${room.roomCode}_${Date.now()}`,
+        timestamp: Date.now(),
+        roomCode: room.roomCode,
         opponentName: oppName,
         opponentRating: oppPrevRating,
-        alreadyProcessed: true,
-        winStreak: prevProfile.winStreak ?? 0,
-        bestWinStreak: prevProfile.bestWinStreak ?? 0,
-        dailyStreak: prevProfile.dailyStreak ?? 0,
-        kFactor,
+        myRatingBefore: myPrevRating,
+        ratingDelta: res.delta,
+        myRatingAfter: res.newRating,
+        outcome,
+        gameVariant: room.gameVariant,
+        endReason: room.endReason,
+        myColor,
+        movesSan: replayMeta?.movesSan?.slice(0, 250),
+        initialFen: replayMeta?.initialFen,
+        timeControlSeconds: room.timeControlSeconds,
+        incrementSeconds: room.incrementSeconds ?? 0,
       };
+      const currentHistory = loadLocalMatchHistory();
+      saveLocalMatchHistory([historyItem, ...currentHistory]);
     }
 
-    const currentWins = prevProfile?.wins ?? 0;
-    const currentLosses = prevProfile?.losses ?? 0;
-    const currentDraws = prevProfile?.draws ?? 0;
-    const currentPeak = prevProfile?.peakRating ?? myPrevRating;
-    const currentStreak = prevProfile?.winStreak ?? 0;
-    const bestStreak = prevProfile?.bestWinStreak ?? 0;
-
-    const nextWins = currentWins + (outcome === 'win' ? 1 : 0);
-    const nextLosses = currentLosses + (outcome === 'loss' ? 1 : 0);
-    const nextDraws = currentDraws + (outcome === 'draw' ? 1 : 0);
-    const nextStreak = outcome === 'win' ? currentStreak + 1 : outcome === 'loss' ? 0 : currentStreak;
-    const nextBestStreak = Math.max(bestStreak, nextStreak);
-    const nextPeak = Math.max(currentPeak, newRating);
-
-    const prevVariantMap =
-      prevProfile?.variantRatings && typeof prevProfile.variantRatings === 'object'
-        ? (prevProfile.variantRatings as Record<string, number>)
-        : {};
-    const prevVarRating =
-      typeof prevVariantMap[room.gameVariant] === 'number' ? prevVariantMap[room.gameVariant] : 1200;
-    const varDelta = calculateEloDelta(prevVarRating, oppPrevRating, outcome, kFactor);
-    const nextVariantRatings = {
-      ...prevVariantMap,
-      [room.gameVariant]: varDelta.newRating,
-    };
-
-    const { dailyStreak, lastPlayedDate } = updateDailyStreak(
-      typeof prevProfile?.lastPlayedDate === 'string' ? prevProfile.lastPlayedDate : undefined,
-      typeof prevProfile?.dailyStreak === 'number' ? prevProfile.dailyStreak : 0,
-    );
-
-    const resolvedUsername = sanitizeNickname(
-      typeof prevProfile?.username === 'string' && prevProfile.username
-        ? prevProfile.username
-        : (isWhite ? room.hostName : room.guestName) || 'Commander',
-    );
-    const resolvedKey = normalizeUsernameKey(resolvedUsername);
-
-    await setDoc(
-      userRef,
-      {
-        uid: myUid,
-        username: resolvedUsername,
-        usernameKey: resolvedKey,
-        rating: newRating,
-        peakRating: nextPeak,
-        wins: nextWins,
-        losses: nextLosses,
-        draws: nextDraws,
-        totalMatches: currentTotal + 1,
-        winStreak: nextStreak,
-        bestWinStreak: nextBestStreak,
-        lastRatedRoomCode: room.roomCode,
-        lastMoveCount: room.moveCount,
-        variantRatings: nextVariantRatings,
-        dailyStreak,
-        lastPlayedDate,
-        updatedAt: serverTimestamp(),
-      },
-      { merge: true },
-    );
-
-    // Save match entry (with replay moves if available) to local history
-    const historyItem: MatchHistoryEntry = {
-      id: `${room.roomCode}_${Date.now()}`,
-      timestamp: Date.now(),
-      roomCode: room.roomCode,
-      opponentName: oppName,
-      opponentRating: oppPrevRating,
-      myRatingBefore: myPrevRating,
-      ratingDelta: delta,
-      myRatingAfter: newRating,
-      outcome,
-      gameVariant: room.gameVariant,
-      endReason: room.endReason,
-      myColor,
-      movesSan: replayMeta?.movesSan?.slice(0, 250),
-      initialFen: replayMeta?.initialFen,
-      timeControlSeconds: room.timeControlSeconds,
-      incrementSeconds: room.incrementSeconds ?? 0,
-    };
-    const currentHistory = loadLocalMatchHistory();
-    saveLocalMatchHistory([historyItem, ...currentHistory]);
-
-    return {
-      delta,
-      newRating,
-      opponentName: oppName,
-      opponentRating: oppPrevRating,
-      alreadyProcessed: false,
-      winStreak: nextStreak,
-      bestWinStreak: nextBestStreak,
-      dailyStreak,
-      kFactor,
-      variantRating: varDelta.newRating,
-    };
+    return res;
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `users/${myUid}`);
   }

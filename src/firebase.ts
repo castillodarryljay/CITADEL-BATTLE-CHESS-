@@ -1,6 +1,7 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
 import {
+  disableNetwork,
   doc,
   enableNetwork,
   getDocFromServer,
@@ -22,11 +23,34 @@ export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
-export async function reconnectFirestoreNetwork(refreshAuth = false): Promise<void> {
-  try {
-    await enableNetwork(db);
-  } catch {
-    // Ignore if already enabled or offline
+let activeReconnectPromise: Promise<void> | null = null;
+
+export async function reconnectFirestoreNetwork(
+  refreshAuth = false,
+  resetTransport = false,
+): Promise<void> {
+  if (activeReconnectPromise) {
+    await activeReconnectPromise;
+  } else {
+    activeReconnectPromise = (async () => {
+      if (resetTransport) {
+        try {
+          await disableNetwork(db);
+        } catch {
+          // Ignore if already disabled or offline
+        }
+      }
+      try {
+        await enableNetwork(db);
+      } catch {
+        // Ignore if already enabled or offline
+      }
+    })();
+    try {
+      await activeReconnectPromise;
+    } finally {
+      activeReconnectPromise = null;
+    }
   }
   if (refreshAuth && auth.currentUser) {
     try {

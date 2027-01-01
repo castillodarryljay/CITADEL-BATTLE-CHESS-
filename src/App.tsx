@@ -65,6 +65,7 @@ import {
   commitRoomMove,
   createOnlineRoom,
   deleteWaitingRoom,
+  ensureUserProfileExists,
   fetchRoomFromServer,
   findBattleMatchmaking,
   getInitialStateStrForVariant,
@@ -86,6 +87,7 @@ import {
   verifyAndSaveUsername,
 } from './game/firebaseRoomService';
 import { classifyOnlineError } from './game/networkRetry';
+import { getEstimatedServerNowMs } from './game/serverClock';
 import {
   getMatchmakingStage,
   type QueueActivitySummary,
@@ -102,7 +104,7 @@ import {
   savePuzzleProgress,
   type PuzzleProgress,
 } from './game/puzzles';
-import { validateUsername } from './game/usernameUtils';
+import { sanitizeNickname, validateUsername } from './game/usernameUtils';
 import {
   getRankTier,
   getTodayIsoDate,
@@ -311,6 +313,9 @@ export default function App() {
   const [onlineReconnecting, setOnlineReconnecting] = useState(false);
   const onlineMovesSanRef = useRef<string[]>([]);
   const activeRoomCodeRef = useRef<string | null>(null);
+  const switchingRoomRef = useRef<string | null>(null);
+  const matchRevealPendingRef = useRef<boolean>(false);
+  const processRoomSnapshotRef = useRef<(room: FirebaseRoomDoc, snapToState?: boolean) => void>(() => {});
   const roomReconnectTimerRef = useRef<number | null>(null);
   const [onlineError, setOnlineError] = useState<string | null>(null);
   const [onlineRoom, setOnlineRoom] = useState<FirebaseRoomDoc | null>(null);
@@ -412,9 +417,10 @@ export default function App() {
             setUserProfile(fullProf);
             setNickname(fullProf.username);
             saveLocalProfile(fullProf);
+            void ensureUserProfileExists(fullProf.username);
           } else {
             const savedName = await getUserProfile(user.uid);
-            const initialName = savedName || (user.displayName ? user.displayName.slice(0, 20) : 'Commander');
+            const initialName = sanitizeNickname(savedName || user.displayName || 'Commander');
             setNickname(initialName);
             setUserProfile((prev) => {
               const updated = {
@@ -426,6 +432,7 @@ export default function App() {
               saveLocalProfile(updated);
               return updated;
             });
+            void ensureUserProfileExists(initialName);
           }
         } catch {
           // Fallback to local profile on error
@@ -559,16 +566,17 @@ export default function App() {
     }
 
     const updateTick = () => {
+      const serverNowMs = getEstimatedServerNowMs();
       const oppSeenTs = myOnlineColor === 'w' ? onlineRoom.blackSeenAt : onlineRoom.whiteSeenAt;
       const oppLastMs = oppSeenTs ? timestampToMs(oppSeenTs) : timestampToMs(onlineRoom.lastTurnAt);
-      const offlineSec = Math.max(0, Math.floor((Date.now() - oppLastMs) / 1000));
+      const offlineSec = Math.max(0, Math.floor((serverNowMs - oppLastMs) / 1000));
       setOppOfflineSeconds(offlineSec);
 
       if (onlineRoom.timeControlSeconds <= 0) {
         return;
       }
 
-      const elapsedMs = Math.max(0, Date.now() - timestampToMs(onlineRoom.lastTurnAt));
+      const elapsedMs = Math.max(0, serverNowMs - timestampToMs(onlineRoom.lastTurnAt));
       const wMs = onlineRoom.turn === 'w' ? Math.max(0, onlineRoom.whiteClockMs - elapsedMs) : onlineRoom.whiteClockMs;
       const bMs = onlineRoom.turn === 'b' ? Math.max(0, onlineRoom.blackClockMs - elapsedMs) : onlineRoom.blackClockMs;
       setLiveClocks({ w: wMs / 1000, b: bMs / 1000 });
@@ -609,29 +617,14 @@ export default function App() {
   useEffect(() => {
     const handleResume = () => {
       if (typeof navigator !== 'undefined' && !navigator.onLine) return;
-      void reconnectFirestoreNetwork(false).then(async () => {
+      void reconnectFirestoreNetwork(false, true).then(async () => {
         const code = activeRoomCodeRef.current;
         if (!code || !auth.currentUser) return;
         const fresh = await fetchRoomFromServer(code);
         if (fresh) {
           setOnlineReconnecting(false);
           setOnlineError(null);
-          setOnlineRoom(fresh);
-          if (fresh.status === 'active' && fresh.moveCount > lastProcessedMoveCountRef.current) {
-            if (fresh.gameVariant === 'dama') {
-              const parsed = deserializeDamaState(fresh.stateStr);
-              damaRef.current = parsed;
-              setDamaState(parsed);
-              controllerRef.current?.syncBoardInstant(damaStateToBoardPieces(parsed));
-            } else {
-              chessRef.current.load(fresh.stateStr);
-              setFen(fresh.stateStr);
-              controllerRef.current?.syncBoardInstant(getBoardPieces(chessRef.current));
-            }
-            lastProcessedMoveCountRef.current = fresh.moveCount;
-            setWhiteChecks(fresh.whiteChecks);
-            setBlackChecks(fresh.blackChecks);
-          }
+          processRoomSnapshotRef.current(fresh, true);
         }
       });
     };
@@ -655,6 +648,9 @@ export default function App() {
       window.clearTimeout(roomReconnectTimerRef.current);
       roomReconnectTimerRef.current = null;
     }
+    clearTimeout(matchRevealTimerRef.current ?? undefined);
+    matchRevealTimerRef.current = null;
+    matchRevealPendingRef.current = false;
     activeRoomCodeRef.current = null;
     onlineMovesSanRef.current = [];
     moveInFlightRef.current = false;
@@ -669,6 +665,292 @@ export default function App() {
     }
   }, []);
 
+  const processRoomSnapshot = useCallback(
+    (room: FirebaseRoomDoc, snapToState = false) => {
+      setOnlineRoom(room);
+      setOnlineError(null);
+      setOnlineReconnecting(false);
+      const uid = stateRef.current.authUser?.uid;
+      const myColor: PieceColor = room.whiteUid === uid ? 'w' : 'b';
+
+      // Handle incoming preset emotes
+      if (
+        room.lastEmoteId &&
+        room.lastEmoteNonce &&
+        room.lastEmoteNonce > lastProcessedEmoteNonceRef.current
+      ) {
+        lastProcessedEmoteNonceRef.current = room.lastEmoteNonce;
+        const def = PRESET_EMOTES.find((e) => e.id === room.lastEmoteId);
+        if (def) {
+          const sender = room.lastEmoteFrom === room.hostUid ? room.hostName : room.guestName || 'Opponent';
+          soundEngine.playEmote();
+          setEmoteToast({ text: def.label, glyph: def.glyph, from: sender });
+          clearTimeout(emoteTimerRef.current);
+          emoteTimerRef.current = window.setTimeout(() => setEmoteToast(null), 2800);
+        }
+      }
+
+      if (room.status === 'waiting') {
+        setGameVariant(room.gameVariant);
+        return;
+      }
+
+      // While the matchmaking reveal card is on screen, hold state transitions until the reveal ends
+      if (matchRevealPendingRef.current && lastProcessedMoveCountRef.current !== -1) {
+        return;
+      }
+
+      const isFirstSync = lastProcessedMoveCountRef.current === -1;
+      const isRematchReset = room.moveCount === 0 && lastProcessedMoveCountRef.current > 0;
+      const hasNewMove = room.moveCount > lastProcessedMoveCountRef.current;
+
+      setMode('online');
+      setGameVariant(room.gameVariant);
+      setWhiteChecks(room.whiteChecks);
+      setBlackChecks(room.blackChecks);
+      timeoutClaimedRef.current = false;
+
+      const applyOnlineRatingResult = (parsedOutcome: GameOutcome, targetRoom: FirebaseRoomDoc = room) => {
+        if (!uid) return;
+        const currentMovesSan = [...onlineMovesSanRef.current];
+        void updateUserRatingOnMatchEnd(uid, targetRoom, {
+          movesSan: currentMovesSan.length > 0 ? currentMovesSan : undefined,
+          initialFen: matchInitialFenRef.current,
+        }).then((res) => {
+          if (!res) return;
+          setLastRatingDelta({ delta: res.delta, newRating: res.newRating });
+          if (res.alreadyProcessed) return;
+          setUserProfile((prev) => {
+            const updated: UserProfileData = {
+              ...prev,
+              rating: res.newRating,
+              peakRating: Math.max(prev.peakRating, res.newRating),
+              totalMatches: prev.totalMatches + 1,
+              wins: prev.wins + (parsedOutcome.winner === myColor ? 1 : 0),
+              losses: prev.losses + (parsedOutcome.winner !== 'draw' && parsedOutcome.winner !== myColor ? 1 : 0),
+              draws: prev.draws + (parsedOutcome.winner === 'draw' ? 1 : 0),
+              winStreak: res.winStreak ?? prev.winStreak,
+              bestWinStreak: res.bestWinStreak ?? prev.bestWinStreak,
+              dailyStreak: res.dailyStreak ?? prev.dailyStreak,
+              variantRatings: res.variantRating
+                ? { ...(prev.variantRatings ?? {}), [targetRoom.gameVariant]: res.variantRating }
+                : prev.variantRatings,
+              lastRatedRoomCode: targetRoom.roomCode,
+            };
+            saveLocalProfile(updated);
+            return updated;
+          });
+        });
+      };
+
+      const enterRoomLive = (targetRoom: FirebaseRoomDoc = room) => {
+        matchRevealPendingRef.current = false;
+        setShowMultiplayer(false);
+        setQuickMatchSearching(false);
+        setSearchBroadened(false);
+        setQueueActivity(null);
+        setMatchedPreview(null);
+        setScreen('playing');
+        setSelectedSquare(null);
+        setPendingPromo(null);
+        setPremove(null);
+        setHintSquares(null);
+        setReplayFrames(null);
+        setReplayMeta(null);
+        setReplayPlaying(false);
+        setHistory([]);
+        onlineMovesSanRef.current = [];
+        const initialOutcome = parseOnlineOutcome(targetRoom);
+        setOutcome(initialOutcome);
+        if (targetRoom.gameVariant !== 'dama') {
+          if (targetRoom.moveCount === 0) {
+            matchInitialFenRef.current = targetRoom.stateStr;
+          } else if (targetRoom.gameVariant !== 'chess960') {
+            matchInitialFenRef.current = getInitialStateStrForVariant(targetRoom.gameVariant);
+          } else {
+            matchInitialFenRef.current = undefined;
+          }
+        } else {
+          matchInitialFenRef.current = undefined;
+        }
+        lastProcessedMoveCountRef.current = targetRoom.moveCount;
+
+        const ctrl = controllerRef.current;
+        ctrl?.setTitleMode(false);
+        ctrl?.setGameVariant(targetRoom.gameVariant);
+        ctrl?.clearTacticalMarks();
+
+        if (targetRoom.gameVariant === 'dama') {
+          const parsed = deserializeDamaState(targetRoom.stateStr);
+          damaRef.current = parsed;
+          setDamaState(parsed);
+          ctrl?.syncBoardInstant(damaStateToBoardPieces(parsed));
+          if (!initialOutcome && parsed.turn === myColor && parsed.chainSquare) {
+            setSelectedSquare(parsed.chainSquare);
+          }
+        } else {
+          chessRef.current.load(targetRoom.stateStr);
+          setFen(targetRoom.stateStr);
+          ctrl?.syncBoardInstant(getBoardPieces(chessRef.current));
+        }
+        ctrl?.focusCameraForColor(myColor, false);
+
+        if (initialOutcome) {
+          applyOnlineRatingResult(initialOutcome, targetRoom);
+        }
+      };
+
+      if (isFirstSync || isRematchReset) {
+        lastProcessedMoveCountRef.current = room.moveCount;
+        setLastRatingDelta(null);
+
+        const showMatchReveal =
+          isFirstSync &&
+          room.matchmaking === true &&
+          room.status === 'active' &&
+          room.moveCount === 0 &&
+          Boolean(room.guestUid);
+
+        if (showMatchReveal) {
+          const myRating =
+            myColor === 'w'
+              ? (room.whiteRating ?? room.hostRating ?? 1200)
+              : (room.blackRating ?? room.guestRating ?? 1200);
+          const oppRating =
+            myColor === 'w'
+              ? (room.blackRating ?? room.guestRating ?? 1200)
+              : (room.whiteRating ?? room.hostRating ?? 1200);
+          const myName =
+            room.whiteUid === room.hostUid
+              ? (myColor === 'w' ? room.hostName : room.guestName || 'Commander')
+              : (myColor === 'b' ? room.hostName : room.guestName || 'Commander');
+          const oppName =
+            room.whiteUid === room.hostUid
+              ? (myColor === 'w' ? room.guestName || 'Opponent' : room.hostName)
+              : (myColor === 'b' ? room.guestName || 'Opponent' : room.hostName);
+          matchRevealPendingRef.current = true;
+          setQuickMatchSearching(false);
+          setShowMultiplayer(true);
+          setMatchedPreview({
+            myName,
+            myRating,
+            myColor,
+            oppName,
+            oppRating,
+            gameVariant: room.gameVariant,
+            timeControlSeconds: room.timeControlSeconds,
+          });
+          clearTimeout(matchRevealTimerRef.current ?? undefined);
+          matchRevealTimerRef.current = window.setTimeout(() => {
+            matchRevealPendingRef.current = false;
+            enterRoomLive(room);
+            const latest = stateRef.current.onlineRoom;
+            if (
+              latest &&
+              latest.roomCode === room.roomCode &&
+              (latest.moveCount > room.moveCount || latest.status === 'ended')
+            ) {
+              processRoomSnapshotRef.current(latest, true);
+            }
+          }, 1300);
+        } else {
+          enterRoomLive(room);
+        }
+        return;
+      }
+
+      if (hasNewMove && room.lastFrom && room.lastTo) {
+        const previousCount = lastProcessedMoveCountRef.current;
+        lastProcessedMoveCountRef.current = room.moveCount;
+        setSelectedSquare(null);
+
+        const parsedDama = room.gameVariant === 'dama' ? deserializeDamaState(room.stateStr) : null;
+        // In Dama multi-jump chains, room.turn remains the mover's color, so derive mover color from the piece at lastTo
+        const moverColor: PieceColor = parsedDama
+          ? (parsedDama.board[room.lastTo]?.color ?? (room.turn === 'w' ? 'b' : 'w'))
+          : (room.turn === 'w' ? 'b' : 'w');
+
+        const movePayload: MoveEventPayload = {
+          from: room.lastFrom,
+          to: room.lastTo,
+          piece: (room.lastPiece || 'p') as PieceType,
+          color: moverColor,
+          san: room.lastSan || `${room.lastFrom}-${room.lastTo}`,
+          flags: room.lastFlags || '',
+          captured: room.lastCaptured ? (room.lastCaptured as PieceType) : undefined,
+          capturedSquare: room.lastCapturedSquare || undefined,
+          promotion: room.lastPromotion ? (room.lastPromotion as PieceType) : undefined,
+          isCastleKingSide: Boolean(room.lastFlags?.includes('k')),
+          isCastleQueenSide: Boolean(room.lastFlags?.includes('q')),
+          isEnPassant: Boolean(room.lastFlags?.includes('e')),
+          isDamaMove: room.gameVariant === 'dama',
+          fenAfter: room.stateStr,
+          moveNumber: room.moveCount,
+        };
+        onlineMovesSanRef.current = [...onlineMovesSanRef.current, movePayload.san];
+        setHistory((prev) => [...prev, movePayload]);
+
+        const parsedOutcome = parseOnlineOutcome(room);
+        const ctrl = controllerRef.current;
+        const shouldSnap = snapToState || room.moveCount - previousCount > 1;
+
+        const onOnlineGameOver = () => {
+          if (parsedOutcome) {
+            setOutcome(parsedOutcome);
+            ctrl?.playGameOverCelebration(parsedOutcome.winner);
+            soundEngine.playVictory();
+            applyOnlineRatingResult(parsedOutcome, room);
+          }
+        };
+
+        if (parsedDama) {
+          damaRef.current = parsedDama;
+          setDamaState(parsedDama);
+          const boardAfter = damaStateToBoardPieces(parsedDama);
+          const afterAnim = () => {
+            if (parsedOutcome) {
+              onOnlineGameOver();
+            } else if (parsedDama.turn === myColor && parsedDama.chainSquare) {
+              setSelectedSquare(parsedDama.chainSquare);
+              flashNotice('Chain capture! Jump again!');
+            }
+          };
+          if (ctrl && !shouldSnap) {
+            ctrl.animateMove(movePayload, boardAfter, afterAnim, undefined);
+          } else {
+            ctrl?.syncBoardInstant(boardAfter);
+            afterAnim();
+          }
+        } else {
+          chessRef.current.load(room.stateStr);
+          setFen(room.stateStr);
+          const boardAfter = getBoardPieces(chessRef.current);
+          const afterAnim = () => {
+            if (parsedOutcome) {
+              onOnlineGameOver();
+            } else if (chessRef.current.isCheck()) {
+              soundEngine.playCheck();
+            }
+          };
+          if (ctrl && !shouldSnap) {
+            ctrl.animateMove(movePayload, boardAfter, afterAnim, undefined);
+          } else {
+            ctrl?.syncBoardInstant(boardAfter);
+            afterAnim();
+          }
+        }
+      } else if (room.status === 'ended') {
+        const parsedOutcome = parseOnlineOutcome(room);
+        setOutcome(parsedOutcome);
+        if (parsedOutcome) {
+          applyOnlineRatingResult(parsedOutcome, room);
+        }
+      }
+    },
+    [flashNotice],
+  );
+  processRoomSnapshotRef.current = processRoomSnapshot;
+
   // Subscribe to a Firebase Firestore room & sync moves/battles/emotes cleanly
   const attachToRoom = useCallback(
     (roomCode: string) => {
@@ -677,252 +959,13 @@ export default function App() {
       roomUnsubRef.current = subscribeToRoom(
         roomCode,
         (room) => {
-          setOnlineRoom(room);
-          setOnlineError(null);
-          setOnlineReconnecting(false);
-          const uid = stateRef.current.authUser?.uid;
-          const myColor: PieceColor = room.whiteUid === uid ? 'w' : 'b';
-
-          // Handle incoming preset emotes
-          if (
-            room.lastEmoteId &&
-            room.lastEmoteNonce &&
-            room.lastEmoteNonce > lastProcessedEmoteNonceRef.current
-          ) {
-            lastProcessedEmoteNonceRef.current = room.lastEmoteNonce;
-            const def = PRESET_EMOTES.find((e) => e.id === room.lastEmoteId);
-            if (def) {
-              const sender = room.lastEmoteFrom === room.hostUid ? room.hostName : room.guestName || 'Opponent';
-              soundEngine.playEmote();
-              setEmoteToast({ text: def.label, glyph: def.glyph, from: sender });
-              clearTimeout(emoteTimerRef.current);
-              emoteTimerRef.current = window.setTimeout(() => setEmoteToast(null), 2800);
-            }
-          }
-
-          if (room.status === 'waiting') {
-            setGameVariant(room.gameVariant);
-            return;
-          }
-
-          const isFirstSync = lastProcessedMoveCountRef.current === -1;
-          const isRematchReset = room.moveCount === 0 && lastProcessedMoveCountRef.current > 0;
-          const hasNewMove = room.moveCount > lastProcessedMoveCountRef.current;
-
-          setMode('online');
-          setGameVariant(room.gameVariant);
-          setWhiteChecks(room.whiteChecks);
-          setBlackChecks(room.blackChecks);
-          timeoutClaimedRef.current = false;
-
-          const enterRoomLive = (targetRoom: FirebaseRoomDoc = room) => {
-            setShowMultiplayer(false);
-            setQuickMatchSearching(false);
-            setSearchBroadened(false);
-            setQueueActivity(null);
-            setMatchedPreview(null);
-            setScreen('playing');
-            setSelectedSquare(null);
-            setPendingPromo(null);
-            setPremove(null);
-            setHintSquares(null);
-            setReplayFrames(null);
-            setReplayMeta(null);
-            setReplayPlaying(false);
-            setHistory([]);
-            onlineMovesSanRef.current = [];
-            setOutcome(parseOnlineOutcome(targetRoom));
-            if (targetRoom.moveCount === 0 && targetRoom.gameVariant !== 'dama') {
-              matchInitialFenRef.current = targetRoom.stateStr;
-            } else {
-              matchInitialFenRef.current = undefined;
-            }
-            lastProcessedMoveCountRef.current = targetRoom.moveCount;
-
-            const ctrl = controllerRef.current;
-            ctrl?.setTitleMode(false);
-            ctrl?.setGameVariant(targetRoom.gameVariant);
-            ctrl?.clearTacticalMarks();
-
-            if (targetRoom.gameVariant === 'dama') {
-              const parsed = deserializeDamaState(targetRoom.stateStr);
-              damaRef.current = parsed;
-              setDamaState(parsed);
-              ctrl?.syncBoardInstant(damaStateToBoardPieces(parsed));
-            } else {
-              chessRef.current.load(targetRoom.stateStr);
-              setFen(targetRoom.stateStr);
-              ctrl?.syncBoardInstant(getBoardPieces(chessRef.current));
-            }
-            ctrl?.focusCameraForColor(myColor, false);
-          };
-
-          if (isFirstSync || isRematchReset) {
-            lastProcessedMoveCountRef.current = room.moveCount;
-            setLastRatingDelta(null);
-
-            const showMatchReveal =
-              isFirstSync &&
-              room.matchmaking === true &&
-              room.status === 'active' &&
-              room.moveCount === 0 &&
-              Boolean(room.guestUid);
-
-            if (showMatchReveal) {
-              const myRating =
-                myColor === 'w'
-                  ? (room.whiteRating ?? room.hostRating ?? 1200)
-                  : (room.blackRating ?? room.guestRating ?? 1200);
-              const oppRating =
-                myColor === 'w'
-                  ? (room.blackRating ?? room.guestRating ?? 1200)
-                  : (room.whiteRating ?? room.hostRating ?? 1200);
-              const myName =
-                room.whiteUid === room.hostUid
-                  ? (myColor === 'w' ? room.hostName : room.guestName || 'Commander')
-                  : (myColor === 'b' ? room.hostName : room.guestName || 'Commander');
-              const oppName =
-                room.whiteUid === room.hostUid
-                  ? (myColor === 'w' ? room.guestName || 'Opponent' : room.hostName)
-                  : (myColor === 'b' ? room.guestName || 'Opponent' : room.hostName);
-              setQuickMatchSearching(false);
-              setShowMultiplayer(true);
-              setMatchedPreview({
-                myName,
-                myRating,
-                myColor,
-                oppName,
-                oppRating,
-                gameVariant: room.gameVariant,
-                timeControlSeconds: room.timeControlSeconds,
-              });
-              clearTimeout(matchRevealTimerRef.current ?? undefined);
-              matchRevealTimerRef.current = window.setTimeout(() => {
-                enterRoomLive(stateRef.current.onlineRoom ?? room);
-              }, 1300);
-            } else {
-              enterRoomLive(room);
-            }
-            return;
-          }
-
-          const applyOnlineRatingResult = (parsedOutcome: GameOutcome) => {
-            if (!uid) return;
-            const currentMovesSan = [...onlineMovesSanRef.current];
-            void updateUserRatingOnMatchEnd(uid, room, {
-              movesSan: currentMovesSan.length > 0 ? currentMovesSan : undefined,
-              initialFen: matchInitialFenRef.current,
-            }).then((res) => {
-              if (!res) return;
-              setLastRatingDelta({ delta: res.delta, newRating: res.newRating });
-              if (res.alreadyProcessed) return;
-              setUserProfile((prev) => {
-                const updated: UserProfileData = {
-                  ...prev,
-                  rating: res.newRating,
-                  peakRating: Math.max(prev.peakRating, res.newRating),
-                  totalMatches: prev.totalMatches + 1,
-                  wins: prev.wins + (parsedOutcome.winner === myColor ? 1 : 0),
-                  losses: prev.losses + (parsedOutcome.winner !== 'draw' && parsedOutcome.winner !== myColor ? 1 : 0),
-                  draws: prev.draws + (parsedOutcome.winner === 'draw' ? 1 : 0),
-                  winStreak: res.winStreak ?? prev.winStreak,
-                  bestWinStreak: res.bestWinStreak ?? prev.bestWinStreak,
-                  dailyStreak: res.dailyStreak ?? prev.dailyStreak,
-                  variantRatings: res.variantRating
-                    ? { ...(prev.variantRatings ?? {}), [room.gameVariant]: res.variantRating }
-                    : prev.variantRatings,
-                  lastRatedRoomCode: room.roomCode,
-                };
-                saveLocalProfile(updated);
-                return updated;
-              });
-            });
-          };
-
-          if (hasNewMove && room.lastFrom && room.lastTo) {
-            lastProcessedMoveCountRef.current = room.moveCount;
-            setSelectedSquare(null);
-            const movePayload: MoveEventPayload = {
-              from: room.lastFrom,
-              to: room.lastTo,
-              piece: (room.lastPiece || 'p') as PieceType,
-              color: room.turn === 'w' ? 'b' : 'w',
-              san: room.lastSan || `${room.lastFrom}-${room.lastTo}`,
-              flags: room.lastFlags || '',
-              captured: room.lastCaptured ? (room.lastCaptured as PieceType) : undefined,
-              capturedSquare: room.lastCapturedSquare || undefined,
-              promotion: room.lastPromotion ? (room.lastPromotion as PieceType) : undefined,
-              isCastleKingSide: Boolean(room.lastFlags?.includes('k')),
-              isCastleQueenSide: Boolean(room.lastFlags?.includes('q')),
-              isEnPassant: Boolean(room.lastFlags?.includes('e')),
-              isDamaMove: room.gameVariant === 'dama',
-              fenAfter: room.stateStr,
-              moveNumber: room.moveCount,
-            };
-            onlineMovesSanRef.current = [...onlineMovesSanRef.current, movePayload.san];
-            setHistory((prev) => [...prev, movePayload]);
-
-            const parsedOutcome = parseOnlineOutcome(room);
-            const ctrl = controllerRef.current;
-
-            const onOnlineGameOver = () => {
-              if (parsedOutcome) {
-                setOutcome(parsedOutcome);
-                ctrl?.playGameOverCelebration(parsedOutcome.winner);
-                soundEngine.playVictory();
-                applyOnlineRatingResult(parsedOutcome);
-              }
-            };
-
-            if (room.gameVariant === 'dama') {
-              const parsed = deserializeDamaState(room.stateStr);
-              damaRef.current = parsed;
-              setDamaState(parsed);
-              const boardAfter = damaStateToBoardPieces(parsed);
-              if (ctrl) {
-                ctrl.animateMove(
-                  movePayload,
-                  boardAfter,
-                  () => {
-                    if (parsedOutcome) {
-                      onOnlineGameOver();
-                    }
-                  },
-                  undefined,
-                );
-              } else if (parsedOutcome) {
-                onOnlineGameOver();
-              }
-            } else {
-              chessRef.current.load(room.stateStr);
-              setFen(room.stateStr);
-              const boardAfter = getBoardPieces(chessRef.current);
-              if (ctrl) {
-                ctrl.animateMove(
-                  movePayload,
-                  boardAfter,
-                  () => {
-                    if (parsedOutcome) {
-                      onOnlineGameOver();
-                    } else if (chessRef.current.isCheck()) {
-                      soundEngine.playCheck();
-                    }
-                  },
-                  undefined,
-                );
-              } else if (parsedOutcome) {
-                onOnlineGameOver();
-              }
-            }
-          } else if (room.status === 'ended') {
-            const parsedOutcome = parseOnlineOutcome(room);
-            setOutcome(parsedOutcome);
-            if (parsedOutcome) {
-              applyOnlineRatingResult(parsedOutcome);
-            }
-          }
+          processRoomSnapshotRef.current(room, false);
         },
         () => {
+          if (switchingRoomRef.current === roomCode) {
+            switchingRoomRef.current = null;
+            return;
+          }
           flashNotice('Room was closed.');
           setOnlineRoom(null);
           detachRoom(false);
@@ -935,11 +978,11 @@ export default function App() {
             activeRoomCodeRef.current === roomCode
           ) {
             setOnlineReconnecting(true);
-            flashNotice('Hotspot signal dropped — reconnecting...');
+            flashNotice('Network signal dropped — reconnecting...');
             if (roomReconnectTimerRef.current) window.clearTimeout(roomReconnectTimerRef.current);
             roomReconnectTimerRef.current = window.setTimeout(() => {
               if (activeRoomCodeRef.current === roomCode) {
-                void reconnectFirestoreNetwork(info.kind === 'auth').finally(() => {
+                void reconnectFirestoreNetwork(info.kind === 'auth', true).finally(() => {
                   if (activeRoomCodeRef.current === roomCode) {
                     attachToRoom(roomCode);
                   }
@@ -962,7 +1005,18 @@ export default function App() {
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (err) {
-      setOnlineError(err instanceof Error ? err.message : 'Google sign-in cancelled or failed.');
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('popup-blocked')) {
+        setOnlineError('Sign-in popup was blocked by your browser. Please allow popups and try again.');
+      } else if (msg.includes('popup-closed-by-user') || msg.includes('cancelled-popup-request')) {
+        setOnlineError('Google sign-in was closed before completion.');
+      } else if (msg.includes('unauthorized-domain')) {
+        setOnlineError('This domain is not authorized for Google Sign-In in Firebase Console.');
+      } else if (msg.includes('network-request-failed')) {
+        setOnlineError('Network error during Google sign-in. Check your data or Wi-Fi connection.');
+      } else {
+        setOnlineError(err instanceof Error ? err.message : 'Google sign-in cancelled or failed.');
+      }
     } finally {
       setAuthBusy(false);
     }
@@ -1092,6 +1146,8 @@ export default function App() {
       const currRoom = stateRef.current.onlineRoom;
       if (!currRoom || currRoom.status !== 'waiting' || matchPollBusyRef.current) return;
       matchPollBusyRef.current = true;
+      switchingRoomRef.current = currRoom.roomCode;
+      let matchedCode: string | null = null;
       try {
         const res = await trySwitchWaitingRoomToMatch(
           currRoom.roomCode,
@@ -1104,11 +1160,15 @@ export default function App() {
         );
         setQueueActivity(res.queueActivity);
         if (res.matchedRoomCode) {
+          matchedCode = res.matchedRoomCode;
           attachToRoom(res.matchedRoomCode);
         }
       } catch {
         // Retry cleanly on next tick
       } finally {
+        if (!matchedCode && switchingRoomRef.current === currRoom.roomCode) {
+          switchingRoomRef.current = null;
+        }
         matchPollBusyRef.current = false;
       }
     },
@@ -1359,22 +1419,7 @@ export default function App() {
   const resyncRoomFromServer = useCallback(async (roomCode: string) => {
     const fresh = await fetchRoomFromServer(roomCode);
     if (!fresh) return;
-    setOnlineRoom(fresh);
-    setWhiteChecks(fresh.whiteChecks);
-    setBlackChecks(fresh.blackChecks);
-    lastProcessedMoveCountRef.current = fresh.moveCount;
-    if (fresh.gameVariant === 'dama') {
-      const parsed = deserializeDamaState(fresh.stateStr);
-      damaRef.current = parsed;
-      setDamaState(parsed);
-      controllerRef.current?.syncBoardInstant(damaStateToBoardPieces(parsed));
-    } else {
-      chessRef.current.load(fresh.stateStr);
-      setFen(fresh.stateStr);
-      controllerRef.current?.syncBoardInstant(getBoardPieces(chessRef.current));
-    }
-    const parsedOutcome = parseOnlineOutcome(fresh);
-    if (parsedOutcome) setOutcome(parsedOutcome);
+    processRoomSnapshotRef.current(fresh, true);
   }, []);
 
   const commitOnlineMove = useCallback(
@@ -1384,7 +1429,7 @@ export default function App() {
       if (moveInFlightRef.current) return;
 
       const incMs = room.timeControlSeconds > 0 ? (room.incrementSeconds ?? 0) * 1000 : 0;
-      const elapsedMs = Math.max(0, Date.now() - timestampToMs(room.lastTurnAt));
+      const elapsedMs = Math.max(0, getEstimatedServerNowMs() - timestampToMs(room.lastTurnAt));
       const wMs = room.timeControlSeconds > 0 && room.turn === 'w'
         ? Math.min(900000, Math.max(0, room.whiteClockMs - elapsedMs) + incMs)
         : room.whiteClockMs;
@@ -1400,7 +1445,7 @@ export default function App() {
         moveInFlightRef.current = true;
         setMoveSubmitting(true);
         try {
-          await commitRoomMove(
+          const commitRes = await commitRoomMove(
             room,
             {
               stateStr: serializeDamaState(res.nextState),
@@ -1423,13 +1468,19 @@ export default function App() {
               incrementMs: incMs,
             },
             (attempt, max) => {
-              flashNotice(`Slow hotspot — retrying move (${attempt}/${max})...`);
+              flashNotice(`Slow connection — retrying move (${attempt}/${max})...`);
             },
           );
+          const expectedCount = commitRes.moveCount;
+          window.setTimeout(() => {
+            if (activeRoomCodeRef.current === room.roomCode && lastProcessedMoveCountRef.current < expectedCount) {
+              void resyncRoomFromServer(room.roomCode);
+            }
+          }, 320);
         } catch (err) {
           const info = classifyOnlineError(err);
           flashNotice(info.userMessage);
-          if (info.kind === 'stale_turn' || info.kind === 'permission' || info.kind === 'match_ended') {
+          if (info.kind === 'stale_turn' || info.kind === 'permission' || info.kind === 'match_ended' || info.kind === 'room_closed') {
             void resyncRoomFromServer(room.roomCode);
           }
         } finally {
@@ -1462,7 +1513,7 @@ export default function App() {
       moveInFlightRef.current = true;
       setMoveSubmitting(true);
       try {
-        await commitRoomMove(
+        const commitRes = await commitRoomMove(
           room,
           {
             stateStr: sim.fen(),
@@ -1485,13 +1536,19 @@ export default function App() {
             incrementMs: incMs,
           },
           (attempt, max) => {
-            flashNotice(`Slow hotspot — retrying move (${attempt}/${max})...`);
+            flashNotice(`Slow connection — retrying move (${attempt}/${max})...`);
           },
         );
+        const expectedCount = commitRes.moveCount;
+        window.setTimeout(() => {
+          if (activeRoomCodeRef.current === room.roomCode && lastProcessedMoveCountRef.current < expectedCount) {
+            void resyncRoomFromServer(room.roomCode);
+          }
+        }, 320);
       } catch (err) {
         const info = classifyOnlineError(err);
         flashNotice(info.userMessage);
-        if (info.kind === 'stale_turn' || info.kind === 'permission' || info.kind === 'match_ended') {
+        if (info.kind === 'stale_turn' || info.kind === 'permission' || info.kind === 'match_ended' || info.kind === 'room_closed') {
           void resyncRoomFromServer(room.roomCode);
         }
       } finally {
@@ -2021,7 +2078,7 @@ export default function App() {
         tone: 'danger',
         onConfirm: () => {
           setConfirmState(null);
-          void resignRoom(roomSnapshot, colorSnapshot).finally(() => {
+          void resignRoom(roomSnapshot, colorSnapshot).catch(() => {}).finally(() => {
             handleReturnToTitle();
           });
         },
@@ -2167,6 +2224,21 @@ export default function App() {
           </div>
 
           <div className="flex flex-col items-center gap-1.5 sm:gap-2 short-compact-gap w-full max-w-md pointer-events-auto">
+            {!showMultiplayer && (quickMatchSearching || onlineRoom?.status === 'waiting') && (
+              <button
+                type="button"
+                onClick={() => setShowMultiplayer(true)}
+                className="panel-stone w-full rounded-lg py-1.5 px-3 flex items-center justify-between gap-2 border border-amber-400/60 bg-amber-950/75 hover:bg-amber-900/80 text-xs text-amber-100 cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-2 font-semibold">
+                  <span className="w-2 h-2 rounded-full bg-amber-400 animate-ping" />
+                  {quickMatchSearching
+                    ? `Finding Battle (${searchSeconds}s · ±${searchWindow} PTS)...`
+                    : `Private Room ${onlineRoom?.roomCode} Waiting`}
+                </span>
+                <span className="text-[11px] font-bold uppercase tracking-wider text-amber-300">Open</span>
+              </button>
+            )}
             {/* Game Mode / Variant Selector */}
             <div className="panel-stone-subtle rounded-lg p-1 w-full grid grid-cols-5 gap-1">
               {VARIANT_LIST.map((v) => (
@@ -2495,7 +2567,11 @@ export default function App() {
                     {oppOfflineSeconds >= 45 && (
                       <button
                         type="button"
-                        onClick={() => void claimRoomDisconnect(onlineRoom, myOnlineColor)}
+                        onClick={() =>
+                          void claimRoomDisconnect(onlineRoom, myOnlineColor).catch((err) =>
+                            flashNotice(classifyOnlineError(err).userMessage),
+                          )
+                        }
                         className="btn-primary-gold rounded px-2 py-0.5 text-[10px] font-bold cursor-pointer"
                       >
                         Claim Forfeit Win
@@ -2526,14 +2602,22 @@ export default function App() {
                 <span className="text-xs text-amber-100 font-semibold">Opponent offers a draw</span>
                 <button
                   type="button"
-                  onClick={() => void respondRoomDraw(onlineRoom, true)}
+                  onClick={() =>
+                    void respondRoomDraw(onlineRoom, true).catch((err) =>
+                      flashNotice(classifyOnlineError(err).userMessage),
+                    )
+                  }
                   className="btn-primary-gold rounded px-2.5 py-1 text-xs font-bold cursor-pointer"
                 >
                   Accept
                 </button>
                 <button
                   type="button"
-                  onClick={() => void respondRoomDraw(onlineRoom, false)}
+                  onClick={() =>
+                    void respondRoomDraw(onlineRoom, false).catch((err) =>
+                      flashNotice(classifyOnlineError(err).userMessage),
+                    )
+                  }
                   className="btn-secondary-iron rounded px-2.5 py-1 text-xs font-semibold cursor-pointer"
                 >
                   Decline
@@ -2824,7 +2908,11 @@ export default function App() {
                       <button
                         type="button"
                         disabled={Boolean(outcome) || onlineRoom.drawOfferFrom !== ''}
-                        onClick={() => void offerRoomDraw(onlineRoom, myOnlineColor)}
+                        onClick={() =>
+                          void offerRoomDraw(onlineRoom, myOnlineColor)
+                            .then(() => flashNotice('Draw offer sent.'))
+                            .catch((err) => flashNotice(classifyOnlineError(err).userMessage))
+                        }
                         className="btn-secondary-iron rounded-lg px-2.5 py-1.5 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-40"
                       >
                         <Handshake className="w-3.5 h-3.5" />
@@ -2845,7 +2933,9 @@ export default function App() {
                             tone: 'danger',
                             onConfirm: () => {
                               setConfirmState(null);
-                              void resignRoom(roomSnapshot, colorSnapshot);
+                              void resignRoom(roomSnapshot, colorSnapshot).catch((err) =>
+                                flashNotice(classifyOnlineError(err).userMessage),
+                              );
                             },
                           });
                         }}
@@ -3095,7 +3185,11 @@ export default function App() {
           }
           onRestart={handleRestart}
           onRematch={() => {
-            if (onlineRoom) void requestRoomRematch(onlineRoom);
+            if (onlineRoom) {
+              void requestRoomRematch(onlineRoom).catch((err) =>
+                flashNotice(classifyOnlineError(err).userMessage),
+              );
+            }
           }}
           onTitle={handleReturnToTitle}
         />

@@ -75,12 +75,16 @@ export function classifyOnlineError(err: unknown): {
     lower.includes('client is offline') ||
     lower.includes('failed to fetch') ||
     lower.includes('networkerror') ||
+    lower.includes('network-request-failed') ||
     lower.includes('err_internet_disconnected') ||
-    lower.includes('err_network_changed')
+    lower.includes('err_network_changed') ||
+    lower.includes('err_connection_reset') ||
+    lower.includes('err_connection_closed') ||
+    lower.includes('err_name_not_resolved')
   ) {
     return {
       kind: 'offline',
-      userMessage: 'Connection lost — check mobile data / hotspot signal.',
+      userMessage: 'Connection lost — check mobile data / Wi-Fi signal.',
       rawMessage: message,
     };
   }
@@ -92,6 +96,7 @@ export function classifyOnlineError(err: unknown): {
     code === 'internal' ||
     code === 'resource-exhausted' ||
     lower.includes('unavailable') ||
+    lower.includes('could not reach cloud firestore') ||
     lower.includes('deadline-exceeded') ||
     lower.includes('transaction lock') ||
     lower.includes('too much contention') ||
@@ -101,7 +106,7 @@ export function classifyOnlineError(err: unknown): {
   ) {
     return {
       kind: 'retryable',
-      userMessage: 'Slow hotspot connection — could not reach server. Please try again.',
+      userMessage: 'Slow connection — could not reach server. Please try again.',
       rawMessage: message,
     };
   }

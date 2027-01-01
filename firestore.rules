@@ -222,9 +222,16 @@ service cloud.firestore {
     function isTimeoutAction() {
       let changed = incoming().diff(existing()).affectedKeys();
       let winnerColor = existing().turn == 'w' ? 'b' : 'w';
+      let turnElapsedMs = request.time.toMillis() - existing().lastTurnAt.toMillis();
+      let activeClock = existing().turn == 'w' ? existing().whiteClockMs : existing().blackClockMs;
       return isRoomParticipant(existing())
         && existing().status == 'active'
         && existing().timeControlSeconds > 0
+        && turnElapsedMs >= activeClock - 2000
+        && (
+          (existing().turn == 'w' && incoming().whiteClockMs == 0 && incoming().blackClockMs == existing().blackClockMs)
+          || (existing().turn == 'b' && incoming().blackClockMs == 0 && incoming().whiteClockMs == existing().whiteClockMs)
+        )
         && incoming().status == 'ended'
         && incoming().winner == winnerColor
         && incoming().endReason == 'timeout'
@@ -271,12 +278,14 @@ service cloud.firestore {
             && incoming().whiteClockMs == existing().timeControlSeconds * 1000
             && incoming().blackClockMs == existing().timeControlSeconds * 1000
             && incoming().lastTurnAt == request.time
+            && (!changed.hasAny(['whiteSeenAt']) || incoming().whiteSeenAt == request.time)
+            && (!changed.hasAny(['blackSeenAt']) || incoming().blackSeenAt == request.time)
             && changed.hasOnly([
-              'rematchVotes', 'status', 'whiteUid', 'blackUid', 'stateStr', 'turn',
-              'whiteClockMs', 'blackClockMs', 'whiteChecks', 'blackChecks', 'moveCount',
+              'rematchVotes', 'status', 'whiteUid', 'blackUid', 'whiteRating', 'blackRating',
+              'stateStr', 'turn', 'whiteClockMs', 'blackClockMs', 'whiteChecks', 'blackChecks', 'moveCount',
               'lastFrom', 'lastTo', 'lastSan', 'lastPiece', 'lastCaptured', 'lastCapturedSquare',
               'lastFlags', 'lastPromotion', 'winner', 'endReason', 'drawOfferFrom',
-              'updatedAt', 'lastTurnAt'
+              'whiteSeenAt', 'blackSeenAt', 'updatedAt', 'lastTurnAt'
             ]))
         );
     }
@@ -388,11 +397,17 @@ service cloud.firestore {
       allow list: if isSignedIn();
       allow create: if isSignedIn()
         && request.auth.uid == userId
-        && request.resource.data.rating == 1200
-        && request.resource.data.totalMatches == 0
-        && request.resource.data.wins == 0
-        && request.resource.data.losses == 0
-        && request.resource.data.draws == 0
+        && (
+          (request.resource.data.rating == 1200
+            && request.resource.data.totalMatches == 0
+            && request.resource.data.wins == 0
+            && request.resource.data.losses == 0
+            && request.resource.data.draws == 0)
+          || (request.resource.data.totalMatches == 1
+            && request.resource.data.wins + request.resource.data.losses + request.resource.data.draws == 1
+            && request.resource.data.rating >= 1155
+            && request.resource.data.rating <= 1245)
+        )
         && isValidUserProfile(request.resource.data, userId);
       allow update: if isSignedIn()
         && request.auth.uid == userId
