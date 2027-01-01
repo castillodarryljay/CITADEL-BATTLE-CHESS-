@@ -82,12 +82,12 @@ define(['./workbox-6c4a2d52'], (function (workbox) { 'use strict';
    */
   workbox.precacheAndRoute([{
     "url": "/index.html",
-    "revision": "0.qu1r03ufr2g"
+    "revision": "0.bc5av2ggcgo"
   }], {});
   workbox.cleanupOutdatedCaches();
   workbox.registerRoute(new workbox.NavigationRoute(workbox.createHandlerBoundToURL("/index.html"), {
     allowlist: [/^\/$/],
-    denylist: [/^\/api\//, /^\/ws/]
+    denylist: [/^\/api\//, /^\/ws/, /^\/__\//]
   }));
   workbox.registerRoute(/^https:\/\/raw\.githubusercontent\.com\/.*\.glb$/i, new workbox.CacheFirst({
     "cacheName": "kaykit-models-cache",
