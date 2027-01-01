@@ -1,5 +1,5 @@
 import { calculateEloDelta } from './eloRating';
-import type { FirebaseRoomDoc, GameVariant, TimeControlSeconds } from './types';
+import type { GameVariant, MatchmakingTicketDoc, TimeControlSeconds } from './types';
 
 export interface MatchmakingStage {
   maxDiff: number;
@@ -7,14 +7,14 @@ export interface MatchmakingStage {
   isOpen: boolean;
 }
 
-export interface QueueCandidate {
-  room: FirebaseRoomDoc;
+export interface QueueTicketCandidate {
+  ticket: MatchmakingTicketDoc;
   createdAtMs: number;
   updatedAtMs: number;
 }
 
 export interface QueueMatchResult {
-  room: FirebaseRoomDoc;
+  ticket: MatchmakingTicketDoc;
   ratingDiff: number;
   oppWaitSeconds: number;
 }
@@ -32,7 +32,7 @@ export interface MatchStakes {
   lossDelta: number;
 }
 
-export const QUEUE_STALE_MS = 90_000;
+export const QUEUE_STALE_MS = 75_000;
 export const OPEN_ARENA_DIFF = 4000;
 
 export function getMatchmakingStage(elapsedSeconds: number, broadened = false): MatchmakingStage {
@@ -59,19 +59,19 @@ export function getQueueWindowForAge(ageMs: number): number {
   return getMatchmakingStage(sec, false).maxDiff;
 }
 
-export function isFreshQueueRoom(
-  candidate: QueueCandidate,
+export function isFreshQueueTicket(
+  candidate: QueueTicketCandidate,
   nowMs: number,
   staleMs = QUEUE_STALE_MS,
 ): boolean {
-  if (candidate.room.status !== 'waiting' || candidate.room.guestUid !== '') return false;
-  if (candidate.room.matchmaking !== true) return false;
+  if (candidate.ticket.status !== 'searching') return false;
+  if (candidate.ticket.matchedRoomCode !== '') return false;
   const ageSinceBeat = nowMs - candidate.updatedAtMs;
   return ageSinceBeat <= staleMs;
 }
 
 export function selectBestQueueMatch(
-  candidates: QueueCandidate[],
+  candidates: QueueTicketCandidate[],
   opts: {
     myUid: string;
     myRating: number;
@@ -83,16 +83,16 @@ export function selectBestQueueMatch(
   },
 ): QueueMatchResult | null {
   const staleMs = opts.staleMs ?? QUEUE_STALE_MS;
-  let best: { candidate: QueueCandidate; ratingDiff: number } | null = null;
+  let best: { candidate: QueueTicketCandidate; ratingDiff: number } | null = null;
 
   for (const c of candidates) {
-    const { room } = c;
-    if (room.hostUid === opts.myUid) continue;
-    if (room.gameVariant !== opts.gameVariant) continue;
-    if (room.timeControlSeconds !== opts.timeControlSeconds) continue;
-    if (!isFreshQueueRoom(c, opts.nowMs, staleMs)) continue;
+    const { ticket } = c;
+    if (ticket.uid === opts.myUid) continue;
+    if (ticket.gameVariant !== opts.gameVariant) continue;
+    if (ticket.timeControlSeconds !== opts.timeControlSeconds) continue;
+    if (!isFreshQueueTicket(c, opts.nowMs, staleMs)) continue;
 
-    const oppRating = typeof room.hostRating === 'number' ? room.hostRating : 1200;
+    const oppRating = typeof ticket.rating === 'number' ? ticket.rating : 1200;
     const ratingDiff = Math.abs(oppRating - opts.myRating);
     const oppWindow = getQueueWindowForAge(opts.nowMs - c.createdAtMs);
     const allowedWindow = Math.max(opts.myWindow, oppWindow);
@@ -106,21 +106,20 @@ export function selectBestQueueMatch(
     if (ratingDiff < best.ratingDiff) {
       best = { candidate: c, ratingDiff };
     } else if (ratingDiff === best.ratingDiff && c.createdAtMs < best.candidate.createdAtMs) {
-      // Tie-break in favor of the player who has been waiting longer
       best = { candidate: c, ratingDiff };
     }
   }
 
   if (!best) return null;
   return {
-    room: best.candidate.room,
+    ticket: best.candidate.ticket,
     ratingDiff: best.ratingDiff,
     oppWaitSeconds: Math.max(0, Math.floor((opts.nowMs - best.candidate.createdAtMs) / 1000)),
   };
 }
 
 export function countQueueActivity(
-  candidates: QueueCandidate[],
+  candidates: QueueTicketCandidate[],
   opts: {
     myUid: string;
     myRating: number;
@@ -137,16 +136,16 @@ export function countQueueActivity(
   let nearestRating: number | null = null;
 
   for (const c of candidates) {
-    const { room } = c;
-    if (room.hostUid === opts.myUid) continue;
-    if (!isFreshQueueRoom(c, opts.nowMs, staleMs)) continue;
+    const { ticket } = c;
+    if (ticket.uid === opts.myUid) continue;
+    if (!isFreshQueueTicket(c, opts.nowMs, staleMs)) continue;
 
     if (
-      room.gameVariant === opts.gameVariant &&
-      room.timeControlSeconds === opts.timeControlSeconds
+      ticket.gameVariant === opts.gameVariant &&
+      ticket.timeControlSeconds === opts.timeControlSeconds
     ) {
       sameQueue += 1;
-      const oppRating = typeof room.hostRating === 'number' ? room.hostRating : 1200;
+      const oppRating = typeof ticket.rating === 'number' ? ticket.rating : 1200;
       const diff = Math.abs(oppRating - opts.myRating);
       if (closestDiff === null || diff < closestDiff) {
         closestDiff = diff;
@@ -161,17 +160,17 @@ export function countQueueActivity(
 }
 
 /**
- * Deterministic tie-breaker so two waiting players finding each other at the exact
- * same instant converge cleanly instead of canceling each other out.
+ * Deterministic tie-breaker so two searching players discovering each other at the exact
+ * same moment converge without both attempting to create a room simultaneously.
  */
-export function shouldJoinOpponentRoom(
-  myRoomCreatedAtMs: number,
+export function shouldInitiateQueueClaim(
+  myCreatedAtMs: number,
   myUid: string,
-  oppRoomCreatedAtMs: number,
+  oppCreatedAtMs: number,
   oppUid: string,
 ): boolean {
-  if (oppRoomCreatedAtMs < myRoomCreatedAtMs) return true;
-  if (oppRoomCreatedAtMs > myRoomCreatedAtMs) return false;
+  if (oppCreatedAtMs < myCreatedAtMs) return true;
+  if (oppCreatedAtMs > myCreatedAtMs) return false;
   return myUid > oppUid;
 }
 

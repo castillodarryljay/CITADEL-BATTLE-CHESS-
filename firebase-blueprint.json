@@ -1,33 +1,38 @@
 {
   "entities": {
-    "Room": {
-      "title": "Online Match Room",
-      "description": "Shared real-time match document for Citadel Battle Chess and Filipino Dama.",
+    "PvpRoom": {
+      "title": "Online PvP Room",
+      "description": "Shared real-time match document for Citadel Battle Chess and Filipino Dama across all variants.",
       "type": "object",
       "properties": {
         "roomCode": { "type": "string", "pattern": "^[A-Z0-9]{6}$", "minLength": 6, "maxLength": 6 },
+        "matchSeq": { "type": "integer", "minimum": 1, "maximum": 1000 },
         "hostUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "hostName": { "type": "string", "minLength": 1, "maxLength": 24 },
+        "hostRating": { "type": "number", "minimum": 100, "maximum": 4000 },
         "guestUid": { "type": "string", "maxLength": 128 },
         "guestName": { "type": "string", "maxLength": 24 },
+        "guestRating": { "type": "number", "minimum": 100, "maximum": 4000 },
         "whiteUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "blackUid": { "type": "string", "maxLength": 128 },
+        "whiteRating": { "type": "number", "minimum": 100, "maximum": 4000 },
+        "blackRating": { "type": "number", "minimum": 100, "maximum": 4000 },
+        "matchmaking": { "type": "boolean" },
         "gameVariant": {
           "type": "string",
           "enum": ["standard", "chess960", "koth", "three_check", "dama"]
         },
-        "status": { "type": "string", "enum": ["waiting", "active", "ended"] },
-        "stateStr": { "type": "string", "minLength": 1, "maxLength": 256 },
-        "turn": { "type": "string", "enum": ["w", "b"] },
         "timeControlSeconds": { "type": "number", "minimum": 0, "maximum": 900 },
         "incrementSeconds": { "type": "number", "minimum": 0, "maximum": 3 },
-        "whiteClockMs": { "type": "number", "minimum": 0, "maximum": 900000 },
-        "blackClockMs": { "type": "number", "minimum": 0, "maximum": 900000 },
-        "whiteSeenAt": { "type": "timestamp" },
-        "blackSeenAt": { "type": "timestamp" },
-        "whiteChecks": { "type": "number", "minimum": 0, "maximum": 3 },
-        "blackChecks": { "type": "number", "minimum": 0, "maximum": 3 },
-        "moveCount": { "type": "number", "minimum": 0, "maximum": 1000 },
+        "status": { "type": "string", "enum": ["waiting", "active", "ended"] },
+        "initialStateStr": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "stateStr": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "turn": { "type": "string", "enum": ["w", "b"] },
+        "whiteClockMs": { "type": "number", "minimum": 0, "maximum": 910000 },
+        "blackClockMs": { "type": "number", "minimum": 0, "maximum": 910000 },
+        "whiteChecks": { "type": "integer", "minimum": 0, "maximum": 3 },
+        "blackChecks": { "type": "integer", "minimum": 0, "maximum": 3 },
+        "moveCount": { "type": "integer", "minimum": 0, "maximum": 1000 },
         "lastFrom": { "type": "string", "maxLength": 8 },
         "lastTo": { "type": "string", "maxLength": 8 },
         "lastSan": { "type": "string", "maxLength": 40 },
@@ -46,41 +51,94 @@
         },
         "lastEmoteFrom": { "type": "string", "maxLength": 128 },
         "lastEmoteId": { "type": "string", "maxLength": 24 },
-        "lastEmoteNonce": { "type": "number", "minimum": 0 },
-        "hostRating": { "type": "number", "minimum": 100, "maximum": 4000 },
-        "guestRating": { "type": "number", "minimum": 100, "maximum": 4000 },
-        "whiteRating": { "type": "number", "minimum": 100, "maximum": 4000 },
-        "blackRating": { "type": "number", "minimum": 100, "maximum": 4000 },
-        "matchmaking": { "type": "boolean" },
+        "lastEmoteNonce": { "type": "integer", "minimum": 0 },
         "createdAt": { "type": "timestamp" },
         "updatedAt": { "type": "timestamp" },
         "lastTurnAt": { "type": "timestamp" }
       },
       "required": [
-        "roomCode",
-        "hostUid",
-        "hostName",
-        "guestUid",
-        "guestName",
-        "whiteUid",
-        "blackUid",
-        "gameVariant",
-        "status",
-        "stateStr",
-        "turn",
-        "timeControlSeconds",
-        "whiteClockMs",
-        "blackClockMs",
-        "whiteChecks",
-        "blackChecks",
-        "moveCount",
-        "winner",
-        "endReason",
-        "drawOfferFrom",
-        "rematchVotes",
-        "createdAt",
-        "updatedAt",
-        "lastTurnAt"
+        "roomCode", "matchSeq", "hostUid", "hostName", "hostRating",
+        "guestUid", "guestName", "guestRating", "whiteUid", "blackUid",
+        "whiteRating", "blackRating", "matchmaking", "gameVariant",
+        "timeControlSeconds", "incrementSeconds", "status",
+        "initialStateStr", "stateStr", "turn", "whiteClockMs", "blackClockMs",
+        "whiteChecks", "blackChecks", "moveCount",
+        "lastFrom", "lastTo", "lastSan", "lastPiece", "lastCaptured",
+        "lastCapturedSquare", "lastFlags", "lastPromotion",
+        "winner", "endReason", "drawOfferFrom", "rematchVotes",
+        "lastEmoteFrom", "lastEmoteId", "lastEmoteNonce",
+        "createdAt", "updatedAt", "lastTurnAt"
+      ]
+    },
+    "PvpMove": {
+      "title": "Immutable PvP Move Record",
+      "description": "Persisted move history entry for deterministic replay and reconnect recovery.",
+      "type": "object",
+      "properties": {
+        "roomCode": { "type": "string", "pattern": "^[A-Z0-9]{6}$" },
+        "matchSeq": { "type": "integer", "minimum": 1, "maximum": 1000 },
+        "moveNumber": { "type": "integer", "minimum": 1, "maximum": 1000 },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "color": { "type": "string", "enum": ["w", "b"] },
+        "from": { "type": "string", "minLength": 1, "maxLength": 8 },
+        "to": { "type": "string", "minLength": 1, "maxLength": 8 },
+        "piece": { "type": "string", "minLength": 1, "maxLength": 4 },
+        "san": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "flags": { "type": "string", "maxLength": 8 },
+        "captured": { "type": "string", "maxLength": 4 },
+        "capturedSquare": { "type": "string", "maxLength": 40 },
+        "promotion": { "type": "string", "maxLength": 4 },
+        "stateStrAfter": { "type": "string", "minLength": 1, "maxLength": 512 },
+        "turnAfter": { "type": "string", "enum": ["w", "b"] },
+        "whiteChecks": { "type": "integer", "minimum": 0, "maximum": 3 },
+        "blackChecks": { "type": "integer", "minimum": 0, "maximum": 3 },
+        "whiteClockMs": { "type": "number", "minimum": 0, "maximum": 910000 },
+        "blackClockMs": { "type": "number", "minimum": 0, "maximum": 910000 },
+        "createdAt": { "type": "timestamp" }
+      },
+      "required": [
+        "roomCode", "matchSeq", "moveNumber", "authorUid", "color",
+        "from", "to", "piece", "san", "flags", "captured",
+        "capturedSquare", "promotion", "stateStrAfter", "turnAfter",
+        "whiteChecks", "blackChecks", "whiteClockMs", "blackClockMs", "createdAt"
+      ]
+    },
+    "PvpPresence": {
+      "title": "PvP Player Presence Heartbeat",
+      "description": "Isolated per-player heartbeat subdocument so presence pings never contend with move commits.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "roomCode": { "type": "string", "pattern": "^[A-Z0-9]{6}$" },
+        "color": { "type": "string", "enum": ["w", "b"] },
+        "seenAt": { "type": "timestamp" }
+      },
+      "required": ["uid", "roomCode", "color", "seenAt"]
+    },
+    "MatchmakingTicket": {
+      "title": "Elo Matchmaking Queue Ticket",
+      "description": "Single per-user search ticket used for Elo-matched PvP pairing.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "username": { "type": "string", "minLength": 1, "maxLength": 24 },
+        "rating": { "type": "number", "minimum": 100, "maximum": 4000 },
+        "gameVariant": {
+          "type": "string",
+          "enum": ["standard", "chess960", "koth", "three_check", "dama"]
+        },
+        "timeControlSeconds": { "type": "number", "minimum": 0, "maximum": 900 },
+        "incrementSeconds": { "type": "number", "minimum": 0, "maximum": 3 },
+        "status": { "type": "string", "enum": ["searching", "matched"] },
+        "matchedRoomCode": { "type": "string", "maxLength": 6 },
+        "matchedWithUid": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "timestamp" },
+        "updatedAt": { "type": "timestamp" }
+      },
+      "required": [
+        "uid", "username", "rating", "gameVariant", "timeControlSeconds",
+        "incrementSeconds", "status", "matchedRoomCode", "matchedWithUid",
+        "createdAt", "updatedAt"
       ]
     },
     "UserProfile": {
@@ -109,7 +167,8 @@
         "totalMatches": { "type": "number", "minimum": 0, "maximum": 100000 },
         "winStreak": { "type": "number", "minimum": 0, "maximum": 100000 },
         "bestWinStreak": { "type": "number", "minimum": 0, "maximum": 100000 },
-        "lastRatedRoomCode": { "type": "string", "maxLength": 6 },
+        "lastRatedRoomCode": { "type": "string", "maxLength": 24 },
+        "lastRatedMatchKey": { "type": "string", "maxLength": 24 },
         "lastMoveCount": { "type": "number", "minimum": 0, "maximum": 1000 },
         "variantRatings": { "type": "object" },
         "dailyStreak": { "type": "number", "minimum": 0, "maximum": 100000 },
@@ -132,9 +191,21 @@
     }
   },
   "firestore": {
-    "/rooms/{roomCode}": {
-      "schema": { "$ref": "#/entities/Room" },
-      "description": "Online PvP match rooms indexed by 6-character uppercase room code. Waiting rooms are queryable for Find Battle / Matchmaking; active/ended rooms are restricted to their two participants."
+    "/pvpRooms/{roomCode}": {
+      "schema": { "$ref": "#/entities/PvpRoom" },
+      "description": "Online PvP match rooms indexed by 6-character uppercase room code."
+    },
+    "/pvpRooms/{roomCode}/moves/{moveId}": {
+      "schema": { "$ref": "#/entities/PvpMove" },
+      "description": "Immutable per-move records scoped to the two participants of the parent PvP room."
+    },
+    "/pvpRooms/{roomCode}/presence/{uid}": {
+      "schema": { "$ref": "#/entities/PvpPresence" },
+      "description": "Isolated per-player presence heartbeats scoped to the parent PvP room."
+    },
+    "/matchmakingQueue/{uid}": {
+      "schema": { "$ref": "#/entities/MatchmakingTicket" },
+      "description": "Active Elo matchmaking search tickets keyed by user UID."
     },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },

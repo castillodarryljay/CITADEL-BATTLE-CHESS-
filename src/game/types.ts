@@ -97,51 +97,97 @@ export interface OnlinePlayerInfo {
   disconnectedAt: number | null;
 }
 
-export interface FirebaseRoomDoc {
+export interface PvpRoomDoc {
   roomCode: string;
+  matchSeq: number;
   hostUid: string;
   hostName: string;
+  hostRating: number;
   guestUid: string;
   guestName: string;
+  guestRating: number;
   whiteUid: string;
   blackUid: string;
+  whiteRating: number;
+  blackRating: number;
+  matchmaking: boolean;
   gameVariant: GameVariant;
+  timeControlSeconds: TimeControlSeconds;
+  incrementSeconds: TimeIncrementSeconds;
   status: 'waiting' | 'active' | 'ended';
+  initialStateStr: string;
   stateStr: string;
   turn: PieceColor;
-  timeControlSeconds: TimeControlSeconds;
-  incrementSeconds?: TimeIncrementSeconds;
   whiteClockMs: number;
   blackClockMs: number;
-  whiteSeenAt?: unknown;
-  blackSeenAt?: unknown;
   whiteChecks: number;
   blackChecks: number;
   moveCount: number;
-  lastFrom?: string;
-  lastTo?: string;
-  lastSan?: string;
-  lastPiece?: string;
-  lastCaptured?: string;
-  lastCapturedSquare?: string;
-  lastFlags?: string;
-  lastPromotion?: string;
+  lastFrom: string;
+  lastTo: string;
+  lastSan: string;
+  lastPiece: string;
+  lastCaptured: string;
+  lastCapturedSquare: string;
+  lastFlags: string;
+  lastPromotion: string;
   winner: '' | PieceColor | 'draw';
   endReason: string;
   drawOfferFrom: '' | PieceColor;
   rematchVotes: string[];
-  lastEmoteFrom?: string;
-  lastEmoteId?: string;
-  lastEmoteNonce?: number;
-  hostRating?: number;
-  guestRating?: number;
-  whiteRating?: number;
-  blackRating?: number;
-  matchmaking?: boolean;
+  lastEmoteFrom: string;
+  lastEmoteId: string;
+  lastEmoteNonce: number;
   createdAt?: unknown;
   updatedAt?: unknown;
   lastTurnAt?: unknown;
 }
+
+export interface PvpMoveDoc {
+  roomCode: string;
+  matchSeq: number;
+  moveNumber: number;
+  authorUid: string;
+  color: PieceColor;
+  from: string;
+  to: string;
+  piece: string;
+  san: string;
+  flags: string;
+  captured: string;
+  capturedSquare: string;
+  promotion: string;
+  stateStrAfter: string;
+  turnAfter: PieceColor;
+  whiteChecks: number;
+  blackChecks: number;
+  whiteClockMs: number;
+  blackClockMs: number;
+  createdAt?: unknown;
+}
+
+export interface PvpPresenceDoc {
+  uid: string;
+  roomCode: string;
+  color: PieceColor;
+  seenAt?: unknown;
+}
+
+export interface MatchmakingTicketDoc {
+  uid: string;
+  username: string;
+  rating: number;
+  gameVariant: GameVariant;
+  timeControlSeconds: TimeControlSeconds;
+  incrementSeconds: TimeIncrementSeconds;
+  status: 'searching' | 'matched';
+  matchedRoomCode: string;
+  matchedWithUid: string;
+  createdAt?: unknown;
+  updatedAt?: unknown;
+}
+
+export type FirebaseRoomDoc = PvpRoomDoc;
 
 export interface OnlineRoomSnapshot {
   roomCode: string;

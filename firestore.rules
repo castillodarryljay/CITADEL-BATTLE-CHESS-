@@ -2,7 +2,7 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Default deny for everything outside explicitly matched collections
+    // Default deny outside explicitly matched collections
     match /{document=**} {
       allow read, write: if false;
     }
@@ -19,13 +19,6 @@ service cloud.firestore {
       return request.resource.data;
     }
 
-    function isRoomParticipant(data) {
-      return isSignedIn() && (
-        request.auth.uid == data.hostUid ||
-        (data.guestUid != '' && request.auth.uid == data.guestUid)
-      );
-    }
-
     function isValidVariant(v) {
       return v in ['standard', 'chess960', 'koth', 'three_check', 'dama'];
     }
@@ -34,71 +27,120 @@ service cloud.firestore {
       return t in [0, 180, 300, 600, 900];
     }
 
-    function isValidRoomShape(data, roomCode) {
+    function isPvpParticipant(data) {
+      return isSignedIn() && (
+        request.auth.uid == data.hostUid ||
+        (data.guestUid != '' && request.auth.uid == data.guestUid)
+      );
+    }
+
+    function isRoomParticipantByParent(roomCode) {
+      let parentPath = /databases/$(database)/documents/pvpRooms/$(roomCode);
+      return isSignedIn()
+        && exists(parentPath)
+        && (
+          request.auth.uid == get(parentPath).data.hostUid ||
+          (get(parentPath).data.guestUid != '' && request.auth.uid == get(parentPath).data.guestUid)
+        );
+    }
+
+    function isValidPvpRoom(data, roomCode) {
       return roomCode.matches('^[A-Z0-9]{6}$')
+        && data.keys().hasAll([
+          'roomCode', 'matchSeq', 'hostUid', 'hostName', 'hostRating',
+          'guestUid', 'guestName', 'guestRating', 'whiteUid', 'blackUid',
+          'whiteRating', 'blackRating', 'matchmaking', 'gameVariant',
+          'timeControlSeconds', 'incrementSeconds', 'status',
+          'initialStateStr', 'stateStr', 'turn', 'whiteClockMs', 'blackClockMs',
+          'whiteChecks', 'blackChecks', 'moveCount',
+          'lastFrom', 'lastTo', 'lastSan', 'lastPiece', 'lastCaptured',
+          'lastCapturedSquare', 'lastFlags', 'lastPromotion',
+          'winner', 'endReason', 'drawOfferFrom', 'rematchVotes',
+          'lastEmoteFrom', 'lastEmoteId', 'lastEmoteNonce',
+          'createdAt', 'updatedAt', 'lastTurnAt'
+        ])
+        && data.keys().hasOnly([
+          'roomCode', 'matchSeq', 'hostUid', 'hostName', 'hostRating',
+          'guestUid', 'guestName', 'guestRating', 'whiteUid', 'blackUid',
+          'whiteRating', 'blackRating', 'matchmaking', 'gameVariant',
+          'timeControlSeconds', 'incrementSeconds', 'status',
+          'initialStateStr', 'stateStr', 'turn', 'whiteClockMs', 'blackClockMs',
+          'whiteChecks', 'blackChecks', 'moveCount',
+          'lastFrom', 'lastTo', 'lastSan', 'lastPiece', 'lastCaptured',
+          'lastCapturedSquare', 'lastFlags', 'lastPromotion',
+          'winner', 'endReason', 'drawOfferFrom', 'rematchVotes',
+          'lastEmoteFrom', 'lastEmoteId', 'lastEmoteNonce',
+          'createdAt', 'updatedAt', 'lastTurnAt'
+        ])
         && data.roomCode == roomCode
+        && data.matchSeq is int && data.matchSeq >= 1 && data.matchSeq <= 1000
         && data.hostUid is string && data.hostUid.size() > 0 && data.hostUid.size() <= 128
         && data.hostName is string && data.hostName.size() > 0 && data.hostName.size() <= 24
+        && data.hostRating is number && data.hostRating >= 100 && data.hostRating <= 4000
         && data.guestUid is string && data.guestUid.size() <= 128
         && data.guestName is string && data.guestName.size() <= 24
+        && data.guestRating is number && data.guestRating >= 100 && data.guestRating <= 4000
         && data.whiteUid is string && data.whiteUid.size() > 0 && data.whiteUid.size() <= 128
         && data.blackUid is string && data.blackUid.size() <= 128
+        && data.whiteRating is number && data.whiteRating >= 100 && data.whiteRating <= 4000
+        && data.blackRating is number && data.blackRating >= 100 && data.blackRating <= 4000
+        && data.matchmaking is bool
         && isValidVariant(data.gameVariant)
-        && data.status in ['waiting', 'active', 'ended']
-        && data.stateStr is string && data.stateStr.size() > 0 && data.stateStr.size() <= 256
-        && data.turn in ['w', 'b']
         && isValidTimeControl(data.timeControlSeconds)
-        && (!('incrementSeconds' in data) || data.incrementSeconds in [0, 2, 3])
-        && data.whiteClockMs is number && data.whiteClockMs >= 0 && data.whiteClockMs <= 900000
-        && data.blackClockMs is number && data.blackClockMs >= 0 && data.blackClockMs <= 900000
-        && (!('whiteSeenAt' in data) || data.whiteSeenAt is timestamp)
-        && (!('blackSeenAt' in data) || data.blackSeenAt is timestamp)
-        && data.whiteChecks is number && data.whiteChecks >= 0 && data.whiteChecks <= 3
-        && data.blackChecks is number && data.blackChecks >= 0 && data.blackChecks <= 3
-        && data.moveCount is number && data.moveCount >= 0 && data.moveCount <= 1000
+        && data.incrementSeconds in [0, 2, 3]
+        && data.status in ['waiting', 'active', 'ended']
+        && data.initialStateStr is string && data.initialStateStr.size() > 0 && data.initialStateStr.size() <= 512
+        && data.stateStr is string && data.stateStr.size() > 0 && data.stateStr.size() <= 512
+        && data.turn in ['w', 'b']
+        && data.whiteClockMs is number && data.whiteClockMs >= 0 && data.whiteClockMs <= 910000
+        && data.blackClockMs is number && data.blackClockMs >= 0 && data.blackClockMs <= 910000
+        && data.whiteChecks is int && data.whiteChecks >= 0 && data.whiteChecks <= 3
+        && data.blackChecks is int && data.blackChecks >= 0 && data.blackChecks <= 3
+        && data.moveCount is int && data.moveCount >= 0 && data.moveCount <= 1000
+        && data.lastFrom is string && data.lastFrom.size() <= 8
+        && data.lastTo is string && data.lastTo.size() <= 8
+        && data.lastSan is string && data.lastSan.size() <= 40
+        && data.lastPiece is string && data.lastPiece.size() <= 4
+        && data.lastCaptured is string && data.lastCaptured.size() <= 4
+        && data.lastCapturedSquare is string && data.lastCapturedSquare.size() <= 40
+        && data.lastFlags is string && data.lastFlags.size() <= 8
+        && data.lastPromotion is string && data.lastPromotion.size() <= 4
         && data.winner in ['', 'w', 'b', 'draw']
         && data.endReason is string && data.endReason.size() <= 32
         && data.drawOfferFrom in ['', 'w', 'b']
         && data.rematchVotes is list && data.rematchVotes.size() <= 2
+        && data.lastEmoteFrom is string && data.lastEmoteFrom.size() <= 128
+        && data.lastEmoteId is string && data.lastEmoteId.size() <= 24
+        && data.lastEmoteNonce is int && data.lastEmoteNonce >= 0
         && data.createdAt is timestamp
         && data.updatedAt is timestamp
-        && data.lastTurnAt is timestamp
-        && (!('lastFrom' in data) || (data.lastFrom is string && data.lastFrom.size() <= 8))
-        && (!('lastTo' in data) || (data.lastTo is string && data.lastTo.size() <= 8))
-        && (!('lastSan' in data) || (data.lastSan is string && data.lastSan.size() <= 40))
-        && (!('lastPiece' in data) || (data.lastPiece is string && data.lastPiece.size() <= 4))
-        && (!('lastCaptured' in data) || (data.lastCaptured is string && data.lastCaptured.size() <= 4))
-        && (!('lastCapturedSquare' in data) || (data.lastCapturedSquare is string && data.lastCapturedSquare.size() <= 40))
-        && (!('lastFlags' in data) || (data.lastFlags is string && data.lastFlags.size() <= 8))
-        && (!('lastPromotion' in data) || (data.lastPromotion is string && data.lastPromotion.size() <= 4))
-        && (!('lastEmoteFrom' in data) || (data.lastEmoteFrom is string && data.lastEmoteFrom.size() <= 128))
-        && (!('lastEmoteId' in data) || (data.lastEmoteId is string && data.lastEmoteId.size() <= 24))
-        && (!('lastEmoteNonce' in data) || (data.lastEmoteNonce is number && data.lastEmoteNonce >= 0))
-        && (!('hostRating' in data) || (data.hostRating is number && data.hostRating >= 100 && data.hostRating <= 4000))
-        && (!('guestRating' in data) || (data.guestRating is number && data.guestRating >= 100 && data.guestRating <= 4000))
-        && (!('whiteRating' in data) || (data.whiteRating is number && data.whiteRating >= 100 && data.whiteRating <= 4000))
-        && (!('blackRating' in data) || (data.blackRating is number && data.blackRating >= 100 && data.blackRating <= 4000))
-        && (!('matchmaking' in data) || data.matchmaking is bool);
+        && data.lastTurnAt is timestamp;
     }
 
-    function isImmutablePreserved() {
+    function isImmutableRoomFieldsPreserved() {
       return incoming().roomCode == existing().roomCode
         && incoming().hostUid == existing().hostUid
+        && incoming().matchmaking == existing().matchmaking
         && incoming().gameVariant == existing().gameVariant
         && incoming().timeControlSeconds == existing().timeControlSeconds
+        && incoming().incrementSeconds == existing().incrementSeconds
         && incoming().createdAt == existing().createdAt;
     }
 
-    function isCurrentTurnOwner() {
+    function isPvpTurnOwner() {
       return (existing().turn == 'w' && request.auth.uid == existing().whiteUid)
         || (existing().turn == 'b' && request.auth.uid == existing().blackUid);
     }
 
-    function mySideColor() {
+    function myPvpColor() {
       return request.auth.uid == existing().whiteUid ? 'w' : 'b';
     }
 
-    function isJoinAction() {
+    function oppPvpUid() {
+      return request.auth.uid == existing().whiteUid ? existing().blackUid : existing().whiteUid;
+    }
+
+    function isPvpJoinAction() {
       let changed = incoming().diff(existing()).affectedKeys();
       return isSignedIn()
         && existing().status == 'waiting'
@@ -108,64 +150,26 @@ service cloud.firestore {
         && incoming().guestUid == request.auth.uid
         && incoming().blackUid == request.auth.uid
         && incoming().whiteUid == existing().hostUid
-        && incoming().guestName.size() > 0 && incoming().guestName.size() <= 24
+        && incoming().guestName.size() > 0
         && incoming().updatedAt == request.time
         && incoming().lastTurnAt == request.time
-        && (!changed.hasAny(['blackSeenAt']) || incoming().blackSeenAt == request.time)
-        && changed.hasOnly(['guestUid', 'guestName', 'blackUid', 'status', 'guestRating', 'blackRating', 'whiteRating', 'blackSeenAt', 'updatedAt', 'lastTurnAt']);
+        && changed.hasOnly([
+          'guestUid', 'guestName', 'guestRating',
+          'blackUid', 'blackRating', 'status',
+          'updatedAt', 'lastTurnAt'
+        ]);
     }
 
-    function isHeartbeatAction() {
+    function isPvpMoveAction() {
       let changed = incoming().diff(existing()).affectedKeys();
-      return isSignedIn()
-        && existing().status == 'waiting'
-        && existing().guestUid == ''
-        && request.auth.uid == existing().hostUid
-        && incoming().updatedAt == request.time
-        && changed.hasOnly(['updatedAt']);
-    }
-
-    function isActivePresenceAction() {
-      let changed = incoming().diff(existing()).affectedKeys();
-      return isRoomParticipant(existing())
+      return isPvpParticipant(existing())
         && existing().status == 'active'
-        && (
-          (request.auth.uid == existing().whiteUid
-            && incoming().whiteSeenAt == request.time
-            && changed.hasOnly(['whiteSeenAt']))
-          || (request.auth.uid == existing().blackUid
-            && incoming().blackSeenAt == request.time
-            && changed.hasOnly(['blackSeenAt']))
-        );
-    }
-
-    function isDisconnectForfeitAction() {
-      let changed = incoming().diff(existing()).affectedKeys();
-      let myCol = mySideColor();
-      let oppLastSeen = myCol == 'w'
-        ? (('blackSeenAt' in existing()) ? existing().blackSeenAt : existing().lastTurnAt)
-        : (('whiteSeenAt' in existing()) ? existing().whiteSeenAt : existing().lastTurnAt);
-      return isRoomParticipant(existing())
-        && existing().status == 'active'
-        && request.time >= oppLastSeen + duration.value(45, 's')
-        && incoming().status == 'ended'
-        && incoming().winner == myCol
-        && incoming().endReason == 'disconnect'
-        && incoming().updatedAt == request.time
-        && changed.hasOnly(['status', 'winner', 'endReason', 'updatedAt']);
-    }
-
-    function isMoveAction() {
-      let changed = incoming().diff(existing()).affectedKeys();
-      return isRoomParticipant(existing())
-        && existing().status == 'active'
-        && isCurrentTurnOwner()
+        && isPvpTurnOwner()
+        && incoming().matchSeq == existing().matchSeq
         && incoming().moveCount == existing().moveCount + 1
         && incoming().drawOfferFrom == ''
         && incoming().updatedAt == request.time
         && incoming().lastTurnAt == request.time
-        && (!changed.hasAny(['whiteSeenAt']) || (request.auth.uid == existing().whiteUid && incoming().whiteSeenAt == request.time))
-        && (!changed.hasAny(['blackSeenAt']) || (request.auth.uid == existing().blackUid && incoming().blackSeenAt == request.time))
         && (
           (incoming().status == 'active' && incoming().winner == '' && incoming().endReason == '')
           || (incoming().status == 'ended' && incoming().winner in ['w', 'b', 'draw'] && incoming().endReason.size() > 0)
@@ -176,27 +180,26 @@ service cloud.firestore {
           'lastFrom', 'lastTo', 'lastSan', 'lastPiece',
           'lastCaptured', 'lastCapturedSquare', 'lastFlags', 'lastPromotion',
           'status', 'winner', 'endReason', 'drawOfferFrom',
-          'whiteSeenAt', 'blackSeenAt',
           'updatedAt', 'lastTurnAt'
         ]);
     }
 
-    function isDrawOfferAction() {
+    function isPvpDrawOfferAction() {
       let changed = incoming().diff(existing()).affectedKeys();
-      return isRoomParticipant(existing())
+      return isPvpParticipant(existing())
         && existing().status == 'active'
         && existing().drawOfferFrom == ''
-        && incoming().drawOfferFrom == mySideColor()
+        && incoming().drawOfferFrom == myPvpColor()
         && incoming().updatedAt == request.time
         && changed.hasOnly(['drawOfferFrom', 'updatedAt']);
     }
 
-    function isDrawRespondAction() {
+    function isPvpDrawRespondAction() {
       let changed = incoming().diff(existing()).affectedKeys();
-      return isRoomParticipant(existing())
+      return isPvpParticipant(existing())
         && existing().status == 'active'
         && existing().drawOfferFrom != ''
-        && existing().drawOfferFrom != mySideColor()
+        && existing().drawOfferFrom != myPvpColor()
         && incoming().drawOfferFrom == ''
         && incoming().updatedAt == request.time
         && (
@@ -206,10 +209,10 @@ service cloud.firestore {
         );
     }
 
-    function isResignAction() {
+    function isPvpResignAction() {
       let changed = incoming().diff(existing()).affectedKeys();
-      let winnerColor = mySideColor() == 'w' ? 'b' : 'w';
-      return isRoomParticipant(existing())
+      let winnerColor = myPvpColor() == 'w' ? 'b' : 'w';
+      return isPvpParticipant(existing())
         && existing().status == 'active'
         && incoming().status == 'ended'
         && incoming().winner == winnerColor
@@ -219,55 +222,74 @@ service cloud.firestore {
         && changed.hasOnly(['status', 'winner', 'endReason', 'drawOfferFrom', 'updatedAt']);
     }
 
-    function isTimeoutAction() {
+    function isPvpTimeoutAction() {
       let changed = incoming().diff(existing()).affectedKeys();
       let winnerColor = existing().turn == 'w' ? 'b' : 'w';
-      let turnElapsedMs = request.time.toMillis() - existing().lastTurnAt.toMillis();
       let activeClock = existing().turn == 'w' ? existing().whiteClockMs : existing().blackClockMs;
-      return isRoomParticipant(existing())
+      return isPvpParticipant(existing())
         && existing().status == 'active'
         && existing().timeControlSeconds > 0
-        && turnElapsedMs >= activeClock - 2000
-        && (
-          (existing().turn == 'w' && incoming().whiteClockMs == 0 && incoming().blackClockMs == existing().blackClockMs)
-          || (existing().turn == 'b' && incoming().blackClockMs == 0 && incoming().whiteClockMs == existing().whiteClockMs)
-        )
         && incoming().status == 'ended'
         && incoming().winner == winnerColor
         && incoming().endReason == 'timeout'
         && incoming().updatedAt == request.time
-        && changed.hasOnly(['status', 'winner', 'endReason', 'whiteClockMs', 'blackClockMs', 'updatedAt']);
+        && changed.hasOnly(['status', 'winner', 'endReason', 'whiteClockMs', 'blackClockMs', 'updatedAt'])
+        && (
+          (existing().turn == 'w' && incoming().whiteClockMs == 0 && incoming().blackClockMs == existing().blackClockMs)
+          || (existing().turn == 'b' && incoming().blackClockMs == 0 && incoming().whiteClockMs == existing().whiteClockMs)
+        )
+        && (request.time.toMillis() - existing().lastTurnAt.toMillis()) >= activeClock - 3000;
     }
 
-    function isEmoteAction() {
+    function isPvpDisconnectAction(roomCode) {
       let changed = incoming().diff(existing()).affectedKeys();
-      return isRoomParticipant(existing())
+      let myCol = myPvpColor();
+      let opp = oppPvpUid();
+      let presencePath = /databases/$(database)/documents/pvpRooms/$(roomCode)/presence/$(opp);
+      return isPvpParticipant(existing())
+        && existing().status == 'active'
+        && incoming().status == 'ended'
+        && incoming().winner == myCol
+        && incoming().endReason == 'disconnect'
+        && incoming().updatedAt == request.time
+        && changed.hasOnly(['status', 'winner', 'endReason', 'updatedAt'])
+        && (
+          (exists(presencePath) && request.time >= get(presencePath).data.seenAt + duration.value(45, 's'))
+          || (!exists(presencePath) && request.time >= existing().lastTurnAt + duration.value(45, 's'))
+        );
+    }
+
+    function isPvpEmoteAction() {
+      let changed = incoming().diff(existing()).affectedKeys();
+      return isPvpParticipant(existing())
         && existing().status in ['active', 'ended']
         && incoming().lastEmoteFrom == request.auth.uid
         && incoming().lastEmoteId in ['salute', 'nice', 'oops', 'hurry', 'gg']
+        && incoming().lastEmoteNonce == existing().lastEmoteNonce + 1
         && incoming().updatedAt == request.time
         && changed.hasOnly(['lastEmoteFrom', 'lastEmoteId', 'lastEmoteNonce', 'updatedAt']);
     }
 
-    function isRematchAction() {
+    function isPvpRematchAction() {
       let changed = incoming().diff(existing()).affectedKeys();
-      return isRoomParticipant(existing())
+      return isPvpParticipant(existing())
         && existing().status == 'ended'
         && existing().guestUid != ''
         && incoming().updatedAt == request.time
         && (
-          // First player requests rematch
           (existing().rematchVotes.size() == 0
             && incoming().rematchVotes.size() == 1
             && request.auth.uid in incoming().rematchVotes
             && changed.hasOnly(['rematchVotes', 'updatedAt']))
-          // Second player accepts -> swap sides & reset board
           || (existing().rematchVotes.size() == 1
             && !(request.auth.uid in existing().rematchVotes)
             && incoming().rematchVotes.size() == 0
+            && incoming().matchSeq == existing().matchSeq + 1
             && incoming().status == 'active'
             && incoming().whiteUid == existing().blackUid
             && incoming().blackUid == existing().whiteUid
+            && incoming().whiteRating == existing().blackRating
+            && incoming().blackRating == existing().whiteRating
             && incoming().moveCount == 0
             && incoming().turn == 'w'
             && incoming().winner == ''
@@ -277,66 +299,236 @@ service cloud.firestore {
             && incoming().blackChecks == 0
             && incoming().whiteClockMs == existing().timeControlSeconds * 1000
             && incoming().blackClockMs == existing().timeControlSeconds * 1000
+            && incoming().lastFrom == ''
+            && incoming().lastTo == ''
+            && incoming().lastSan == ''
+            && incoming().lastPiece == ''
+            && incoming().lastCaptured == ''
+            && incoming().lastCapturedSquare == ''
+            && incoming().lastFlags == ''
+            && incoming().lastPromotion == ''
             && incoming().lastTurnAt == request.time
-            && (!changed.hasAny(['whiteSeenAt']) || incoming().whiteSeenAt == request.time)
-            && (!changed.hasAny(['blackSeenAt']) || incoming().blackSeenAt == request.time)
             && changed.hasOnly([
-              'rematchVotes', 'status', 'whiteUid', 'blackUid', 'whiteRating', 'blackRating',
-              'stateStr', 'turn', 'whiteClockMs', 'blackClockMs', 'whiteChecks', 'blackChecks', 'moveCount',
-              'lastFrom', 'lastTo', 'lastSan', 'lastPiece', 'lastCaptured', 'lastCapturedSquare',
-              'lastFlags', 'lastPromotion', 'winner', 'endReason', 'drawOfferFrom',
-              'whiteSeenAt', 'blackSeenAt', 'updatedAt', 'lastTurnAt'
+              'rematchVotes', 'matchSeq', 'status', 'whiteUid', 'blackUid',
+              'whiteRating', 'blackRating', 'initialStateStr', 'stateStr', 'turn',
+              'whiteClockMs', 'blackClockMs', 'whiteChecks', 'blackChecks', 'moveCount',
+              'lastFrom', 'lastTo', 'lastSan', 'lastPiece', 'lastCaptured',
+              'lastCapturedSquare', 'lastFlags', 'lastPromotion',
+              'winner', 'endReason', 'drawOfferFrom',
+              'updatedAt', 'lastTurnAt'
             ]))
         );
     }
 
-    match /rooms/{roomCode} {
-      // Allow single-doc fetch by room code for verified signed-in users so friends can inspect & join
-      allow get: if isSignedIn();
-      // Only waiting rooms may be listed/queried (for Quick Match) — prevents enumerating active/ended rooms
-      allow list: if isSignedIn() && resource.data.status == 'waiting';
-
-      allow create: if isSignedIn()
-        && incoming().hostUid == request.auth.uid
-        && incoming().whiteUid == request.auth.uid
-        && incoming().guestUid == ''
-        && incoming().guestName == ''
-        && incoming().blackUid == ''
-        && incoming().status == 'waiting'
-        && incoming().moveCount == 0
-        && incoming().turn == 'w'
-        && incoming().winner == ''
-        && incoming().endReason == ''
-        && incoming().drawOfferFrom == ''
-        && incoming().whiteChecks == 0
-        && incoming().blackChecks == 0
-        && incoming().rematchVotes.size() == 0
-        && incoming().whiteClockMs == incoming().timeControlSeconds * 1000
-        && incoming().blackClockMs == incoming().timeControlSeconds * 1000
-        && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time
-        && incoming().lastTurnAt == request.time
-        && isValidRoomShape(incoming(), roomCode);
-
-      allow update: if isImmutablePreserved()
-        && isValidRoomShape(incoming(), roomCode)
+    function isValidPvpCreate(data, roomCode) {
+      let isPrivateCreate = data.status == 'waiting'
+        && data.matchmaking == false
+        && data.guestUid == ''
+        && data.guestName == ''
+        && data.blackUid == ''
+        && data.whiteUid == request.auth.uid;
+      let isQueueMatchCreate = data.status == 'active'
+        && data.matchmaking == true
+        && data.guestUid != ''
+        && data.guestUid != request.auth.uid
+        && data.guestName.size() > 0
         && (
-          isJoinAction()
-          || isHeartbeatAction()
-          || isActivePresenceAction()
-          || isDisconnectForfeitAction()
-          || isMoveAction()
-          || isDrawOfferAction()
-          || isDrawRespondAction()
-          || isResignAction()
-          || isTimeoutAction()
-          || isEmoteAction()
-          || isRematchAction()
+          (data.whiteUid == request.auth.uid && data.blackUid == data.guestUid)
+          || (data.blackUid == request.auth.uid && data.whiteUid == data.guestUid)
+        )
+        && exists(/databases/$(database)/documents/matchmakingQueue/$(data.guestUid))
+        && get(/databases/$(database)/documents/matchmakingQueue/$(data.guestUid)).data.status == 'searching';
+      return isSignedIn()
+        && isValidPvpRoom(data, roomCode)
+        && data.hostUid == request.auth.uid
+        && data.matchSeq == 1
+        && data.moveCount == 0
+        && data.turn == 'w'
+        && data.winner == ''
+        && data.endReason == ''
+        && data.drawOfferFrom == ''
+        && data.whiteChecks == 0
+        && data.blackChecks == 0
+        && data.rematchVotes.size() == 0
+        && data.lastFrom == ''
+        && data.lastTo == ''
+        && data.lastSan == ''
+        && data.lastPiece == ''
+        && data.lastCaptured == ''
+        && data.lastCapturedSquare == ''
+        && data.lastFlags == ''
+        && data.lastPromotion == ''
+        && data.lastEmoteFrom == ''
+        && data.lastEmoteId == ''
+        && data.lastEmoteNonce == 0
+        && data.whiteClockMs == data.timeControlSeconds * 1000
+        && data.blackClockMs == data.timeControlSeconds * 1000
+        && data.createdAt == request.time
+        && data.updatedAt == request.time
+        && data.lastTurnAt == request.time
+        && (isPrivateCreate || isQueueMatchCreate);
+    }
+
+    match /pvpRooms/{roomCode} {
+      allow get: if isSignedIn();
+      allow list: if false;
+
+      allow create: if isValidPvpCreate(incoming(), roomCode);
+
+      allow update: if isImmutableRoomFieldsPreserved()
+        && isValidPvpRoom(incoming(), roomCode)
+        && (
+          isPvpJoinAction()
+          || isPvpMoveAction()
+          || isPvpDrawOfferAction()
+          || isPvpDrawRespondAction()
+          || isPvpResignAction()
+          || isPvpTimeoutAction()
+          || isPvpDisconnectAction(roomCode)
+          || isPvpEmoteAction()
+          || isPvpRematchAction()
         );
 
       allow delete: if isSignedIn()
         && existing().hostUid == request.auth.uid
         && existing().status == 'waiting';
+
+      match /moves/{moveId} {
+        allow get, list: if isRoomParticipantByParent(roomCode);
+
+        allow create: if isSignedIn()
+          && isValidPvpMoveDoc(incoming(), roomCode, moveId)
+          && incoming().authorUid == request.auth.uid
+          && isRoomParticipantByParent(roomCode)
+          && getAfter(/databases/$(database)/documents/pvpRooms/$(roomCode)).data.moveCount == incoming().moveNumber
+          && getAfter(/databases/$(database)/documents/pvpRooms/$(roomCode)).data.matchSeq == incoming().matchSeq;
+
+        allow update, delete: if false;
+      }
+
+      match /presence/{uid} {
+        allow get, list: if isRoomParticipantByParent(roomCode);
+
+        allow create, update: if isSignedIn()
+          && request.auth.uid == uid
+          && isValidPvpPresence(incoming(), roomCode, uid)
+          && isRoomParticipantByParent(roomCode);
+
+        allow delete: if false;
+      }
+    }
+
+    function isValidPvpMoveDoc(data, roomCode, moveId) {
+      return roomCode.matches('^[A-Z0-9]{6}$')
+        && moveId.matches('^[0-9]+_[0-9]+$')
+        && data.keys().hasAll([
+          'roomCode', 'matchSeq', 'moveNumber', 'authorUid', 'color',
+          'from', 'to', 'piece', 'san', 'flags', 'captured',
+          'capturedSquare', 'promotion', 'stateStrAfter', 'turnAfter',
+          'whiteChecks', 'blackChecks', 'whiteClockMs', 'blackClockMs', 'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'roomCode', 'matchSeq', 'moveNumber', 'authorUid', 'color',
+          'from', 'to', 'piece', 'san', 'flags', 'captured',
+          'capturedSquare', 'promotion', 'stateStrAfter', 'turnAfter',
+          'whiteChecks', 'blackChecks', 'whiteClockMs', 'blackClockMs', 'createdAt'
+        ])
+        && data.roomCode == roomCode
+        && data.matchSeq is int && data.matchSeq >= 1 && data.matchSeq <= 1000
+        && data.moveNumber is int && data.moveNumber >= 1 && data.moveNumber <= 1000
+        && data.authorUid is string && data.authorUid.size() > 0 && data.authorUid.size() <= 128
+        && data.color in ['w', 'b']
+        && data.from is string && data.from.size() > 0 && data.from.size() <= 8
+        && data.to is string && data.to.size() > 0 && data.to.size() <= 8
+        && data.piece is string && data.piece.size() > 0 && data.piece.size() <= 4
+        && data.san is string && data.san.size() > 0 && data.san.size() <= 40
+        && data.flags is string && data.flags.size() <= 8
+        && data.captured is string && data.captured.size() <= 4
+        && data.capturedSquare is string && data.capturedSquare.size() <= 40
+        && data.promotion is string && data.promotion.size() <= 4
+        && data.stateStrAfter is string && data.stateStrAfter.size() > 0 && data.stateStrAfter.size() <= 512
+        && data.turnAfter in ['w', 'b']
+        && data.whiteChecks is int && data.whiteChecks >= 0 && data.whiteChecks <= 3
+        && data.blackChecks is int && data.blackChecks >= 0 && data.blackChecks <= 3
+        && data.whiteClockMs is number && data.whiteClockMs >= 0 && data.whiteClockMs <= 910000
+        && data.blackClockMs is number && data.blackClockMs >= 0 && data.blackClockMs <= 910000
+        && data.createdAt == request.time;
+    }
+
+    function isValidPvpPresence(data, roomCode, uid) {
+      return roomCode.matches('^[A-Z0-9]{6}$')
+        && uid.size() > 0 && uid.size() <= 128
+        && data.keys().hasAll(['uid', 'roomCode', 'color', 'seenAt'])
+        && data.keys().hasOnly(['uid', 'roomCode', 'color', 'seenAt'])
+        && data.uid == uid
+        && data.roomCode == roomCode
+        && data.color in ['w', 'b']
+        && data.seenAt == request.time;
+    }
+
+    function isValidQueueDoc(data, uid) {
+      return uid.size() > 0 && uid.size() <= 128
+        && data.keys().hasAll([
+          'uid', 'username', 'rating', 'gameVariant', 'timeControlSeconds',
+          'incrementSeconds', 'status', 'matchedRoomCode', 'matchedWithUid',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'username', 'rating', 'gameVariant', 'timeControlSeconds',
+          'incrementSeconds', 'status', 'matchedRoomCode', 'matchedWithUid',
+          'createdAt', 'updatedAt'
+        ])
+        && data.uid == uid
+        && data.username is string && data.username.size() > 0 && data.username.size() <= 24
+        && data.rating is number && data.rating >= 100 && data.rating <= 4000
+        && isValidVariant(data.gameVariant)
+        && isValidTimeControl(data.timeControlSeconds)
+        && data.incrementSeconds in [0, 2, 3]
+        && data.status in ['searching', 'matched']
+        && data.matchedRoomCode is string && data.matchedRoomCode.size() <= 6
+        && data.matchedWithUid is string && data.matchedWithUid.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /matchmakingQueue/{uid} {
+      allow get: if isSignedIn();
+      allow list: if isSignedIn() && resource.data.status == 'searching';
+
+      allow create: if isSignedIn()
+        && request.auth.uid == uid
+        && isValidQueueDoc(incoming(), uid)
+        && incoming().status == 'searching'
+        && incoming().matchedRoomCode == ''
+        && incoming().matchedWithUid == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isSignedIn()
+        && isValidQueueDoc(incoming(), uid)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Player refreshing/updating their own search ticket or heartbeat
+          (request.auth.uid == uid
+            && incoming().status == 'searching'
+            && incoming().matchedRoomCode == ''
+            && incoming().matchedWithUid == '')
+          ||
+          // Another player claiming this searching ticket while creating the pvpRoom in the same transaction
+          (request.auth.uid != uid
+            && existing().status == 'searching'
+            && incoming().status == 'matched'
+            && incoming().matchedWithUid == request.auth.uid
+            && incoming().matchedRoomCode.matches('^[A-Z0-9]{6}$')
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'matchedRoomCode', 'matchedWithUid', 'updatedAt'
+            ])
+            && existsAfter(/databases/$(database)/documents/pvpRooms/$(incoming().matchedRoomCode)))
+        );
+
+      allow delete: if isSignedIn() && request.auth.uid == uid;
     }
 
     function isValidUserProfile(data, uid) {
@@ -348,7 +540,8 @@ service cloud.firestore {
         && (!('email' in data) || (data.email is string && data.email.size() <= 128))
         && (!('winStreak' in data) || (data.winStreak is number && data.winStreak >= 0 && data.winStreak <= 100000))
         && (!('bestWinStreak' in data) || (data.bestWinStreak is number && data.bestWinStreak >= 0 && data.bestWinStreak <= 100000))
-        && (!('lastRatedRoomCode' in data) || (data.lastRatedRoomCode is string && data.lastRatedRoomCode.size() <= 6))
+        && (!('lastRatedRoomCode' in data) || (data.lastRatedRoomCode is string && data.lastRatedRoomCode.size() <= 24))
+        && (!('lastRatedMatchKey' in data) || (data.lastRatedMatchKey is string && data.lastRatedMatchKey.size() <= 24))
         && (!('lastMoveCount' in data) || (data.lastMoveCount is number && data.lastMoveCount >= 0 && data.lastMoveCount <= 1000))
         && (!('variantRatings' in data) || (
           data.variantRatings is map
@@ -368,7 +561,7 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'uid', 'username', 'usernameKey', 'email',
           'rating', 'peakRating', 'wins', 'losses', 'draws', 'totalMatches',
-          'winStreak', 'bestWinStreak', 'lastRatedRoomCode', 'lastMoveCount',
+          'winStreak', 'bestWinStreak', 'lastRatedRoomCode', 'lastRatedMatchKey', 'lastMoveCount',
           'variantRatings', 'dailyStreak', 'lastPlayedDate', 'puzzlesSolved', 'puzzleStreak',
           'updatedAt'
         ]);

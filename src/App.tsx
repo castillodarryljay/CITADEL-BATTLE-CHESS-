@@ -15,6 +15,7 @@ import {
   History,
   Home,
   Lightbulb,
+  Loader2,
   LocateFixed,
   Palette,
   Pause,
@@ -60,32 +61,42 @@ import {
   type DamaState,
 } from './game/damaEngine';
 import {
-  claimRoomDisconnect,
-  claimRoomTimeout,
-  commitRoomMove,
-  createOnlineRoom,
-  deleteWaitingRoom,
   ensureUserProfileExists,
-  fetchRoomFromServer,
-  findBattleMatchmaking,
-  getInitialStateStrForVariant,
   getUserFullProfile,
   getUserProfile,
-  heartbeatActiveRoom,
-  heartbeatWaitingRoom,
-  joinOnlineRoom,
-  offerRoomDraw,
-  requestRoomRematch,
-  resignRoom,
-  respondRoomDraw,
   savePuzzleStatsToFirestore,
-  sendRoomEmote,
-  subscribeToRoom,
-  timestampToMs,
-  trySwitchWaitingRoomToMatch,
   updateUserRatingOnMatchEnd,
   verifyAndSaveUsername,
 } from './game/firebaseRoomService';
+import {
+  getInitialStateStrForVariant,
+  parsePvpRoomOutcome,
+  reconstructMovesFromLogs,
+  resolvePvpRole,
+} from './game/pvpEngine';
+import {
+  claimPvpDisconnect,
+  claimPvpTimeout,
+  createPrivatePvpRoom,
+  deleteWaitingPvpRoom,
+  enterMatchmakingQueue,
+  fetchPvpMovesFromServer,
+  fetchPvpRoomFromServer,
+  heartbeatMatchmakingTicket,
+  joinPrivatePvpRoom,
+  leaveMatchmakingQueue,
+  offerPvpDraw,
+  requestPvpRematch,
+  resignPvpMatch,
+  respondPvpDraw,
+  scanAndClaimQueueMatch,
+  sendPvpEmote,
+  sendPvpPresence,
+  subscribeToMyQueueTicket,
+  subscribeToPvpSession,
+  submitPvpMove,
+  timestampToMs,
+} from './game/pvpService';
 import { classifyOnlineError } from './game/networkRetry';
 import { getEstimatedServerNowMs } from './game/serverClock';
 import {
@@ -120,7 +131,6 @@ import {
   PRESET_EMOTES,
   type AIDifficulty,
   type CustomizationSettings,
-  type FirebaseRoomDoc,
   type GameMode,
   type GameOutcome,
   type GameSettings,
@@ -128,6 +138,8 @@ import {
   type MoveEventPayload,
   type PieceColor,
   type PieceType,
+  type PvpMoveDoc,
+  type PvpRoomDoc,
   type TimeControlSeconds,
   type TimeIncrementSeconds,
 } from './game/types';
@@ -189,14 +201,6 @@ function formatClock(seconds: number, unlimited: boolean): string {
   return `${String(m).padStart(2, '0')}:${String(rem).padStart(2, '0')}`;
 }
 
-function parseOnlineOutcome(room: FirebaseRoomDoc): GameOutcome | null {
-  if (room.status !== 'ended' || !room.winner) return null;
-  return {
-    winner: room.winner,
-    reason: (room.endReason || 'resign') as GameOutcome['reason'],
-  };
-}
-
 export default function App() {
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const controllerRef = useRef<ChessSceneController | null>(null);
@@ -210,6 +214,8 @@ export default function App() {
   const emoteTimerRef = useRef<number>(0);
   const aiTimerRef = useRef<number>(0);
   const roomUnsubRef = useRef<(() => void) | null>(null);
+  const queueUnsubRef = useRef<(() => void) | null>(null);
+  const lastProcessedMatchSeqRef = useRef<number>(-1);
   const lastProcessedMoveCountRef = useRef<number>(-1);
   const lastProcessedEmoteNonceRef = useRef<number>(0);
   const timeoutClaimedRef = useRef<boolean>(false);
@@ -297,6 +303,7 @@ export default function App() {
   const [incrementSeconds, setIncrementSeconds] = useState<TimeIncrementSeconds>(0);
   const [oppOfflineSeconds, setOppOfflineSeconds] = useState(0);
   const [onlineBusy, setOnlineBusy] = useState(false);
+  const [onlineAction, setOnlineAction] = useState<'idle' | 'queue' | 'create' | 'join' | 'username'>('idle');
   const [quickMatchSearching, setQuickMatchSearching] = useState(false);
   const [searchSeconds, setSearchSeconds] = useState(0);
   const [searchWindow, setSearchWindow] = useState(100);
@@ -312,13 +319,15 @@ export default function App() {
   const [moveSubmitting, setMoveSubmitting] = useState(false);
   const [onlineReconnecting, setOnlineReconnecting] = useState(false);
   const onlineMovesSanRef = useRef<string[]>([]);
+  const onlineMovesRef = useRef<PvpMoveDoc[]>([]);
   const activeRoomCodeRef = useRef<string | null>(null);
-  const switchingRoomRef = useRef<string | null>(null);
   const matchRevealPendingRef = useRef<boolean>(false);
-  const processRoomSnapshotRef = useRef<(room: FirebaseRoomDoc, snapToState?: boolean) => void>(() => {});
+  const processRoomSnapshotRef = useRef<(room: PvpRoomDoc, snapToState?: boolean) => void>(() => {});
   const roomReconnectTimerRef = useRef<number | null>(null);
   const [onlineError, setOnlineError] = useState<string | null>(null);
-  const [onlineRoom, setOnlineRoom] = useState<FirebaseRoomDoc | null>(null);
+  const [onlineRoom, setOnlineRoom] = useState<PvpRoomDoc | null>(null);
+  const [oppPresenceMap, setOppPresenceMap] = useState<Record<string, number>>({});
+  const oppPresenceMapRef = useRef<Record<string, number>>({});
   const [liveClocks, setLiveClocks] = useState<{ w: number; b: number }>({ w: 300, b: 300 });
   const [emoteToast, setEmoteToast] = useState<{ text: string; glyph: string; from: string } | null>(null);
 
@@ -345,6 +354,7 @@ export default function App() {
     whiteChecks,
     blackChecks,
     liveClocks,
+    quickMatchSearching,
   });
   stateRef.current = {
     screen,
@@ -363,6 +373,7 @@ export default function App() {
     whiteChecks,
     blackChecks,
     liveClocks,
+    quickMatchSearching,
   };
 
   const chessSummary = useMemo(() => {
@@ -447,6 +458,7 @@ export default function App() {
     return () => {
       unsub();
       roomUnsubRef.current?.();
+      queueUnsubRef.current?.();
       clearTimeout(noticeTimerRef.current);
       clearTimeout(emoteTimerRef.current);
       clearTimeout(aiTimerRef.current);
@@ -567,9 +579,11 @@ export default function App() {
 
     const updateTick = () => {
       const serverNowMs = getEstimatedServerNowMs();
-      const oppSeenTs = myOnlineColor === 'w' ? onlineRoom.blackSeenAt : onlineRoom.whiteSeenAt;
-      const oppLastMs = oppSeenTs ? timestampToMs(oppSeenTs) : timestampToMs(onlineRoom.lastTurnAt);
-      const offlineSec = Math.max(0, Math.floor((serverNowMs - oppLastMs) / 1000));
+      const myUid = authUser?.uid ?? '';
+      const oppUid = myUid ? (onlineRoom.whiteUid === myUid ? onlineRoom.blackUid : onlineRoom.whiteUid) : '';
+      const oppSeenMs = oppUid ? oppPresenceMapRef.current[oppUid] : undefined;
+      const oppLastMs = oppSeenMs ?? timestampToMs(onlineRoom.lastTurnAt);
+      const offlineSec = oppUid ? Math.max(0, Math.floor((serverNowMs - oppLastMs) / 1000)) : 0;
       setOppOfflineSeconds(offlineSec);
 
       if (onlineRoom.timeControlSeconds <= 0) {
@@ -589,7 +603,7 @@ export default function App() {
 
       if ((wMs <= 0 || bMs <= 0) && !timeoutClaimedRef.current) {
         timeoutClaimedRef.current = true;
-        void claimRoomTimeout(onlineRoom).catch(() => {
+        void claimPvpTimeout(onlineRoom.roomCode).catch(() => {
           timeoutClaimedRef.current = false;
         });
       }
@@ -598,20 +612,37 @@ export default function App() {
     updateTick();
     const id = window.setInterval(updateTick, 500);
     return () => clearInterval(id);
-  }, [onlineRoom, myOnlineColor]);
+  }, [onlineRoom, authUser?.uid, oppPresenceMap]);
 
-  // Active online room presence heartbeat every 20s (skips while offline or submitting a move)
+  // Isolated presence heartbeat every 15s (lives in /pvpRooms/{roomCode}/presence/{uid}, never contends with moves)
   useEffect(() => {
     if (!onlineRoom || onlineRoom.status !== 'active' || !authUser) return;
     const ping = () => {
       if (typeof navigator !== 'undefined' && !navigator.onLine) return;
-      if (moveInFlightRef.current) return;
-      void heartbeatActiveRoom(onlineRoom.roomCode, myOnlineColor);
+      void sendPvpPresence(onlineRoom.roomCode, myOnlineColor);
     };
     ping();
-    const id = window.setInterval(ping, 20000);
+    const id = window.setInterval(ping, 15000);
     return () => clearInterval(id);
   }, [onlineRoom?.roomCode, onlineRoom?.status, authUser, myOnlineColor]);
+
+  // Sync ?room=XXXXXX in URL for active matches so mobile page reloads rejoin cleanly
+  const syncRoomUrlParam = useCallback((roomCode: string | null) => {
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.get('autostart') === '1') return;
+      if (roomCode) {
+        if (url.searchParams.get('room') === roomCode) return;
+        url.searchParams.set('room', roomCode);
+      } else {
+        if (!url.searchParams.has('room')) return;
+        url.searchParams.delete('room');
+      }
+      window.history.replaceState({}, '', `${url.pathname}${url.search}${url.hash}`);
+    } catch {
+      // Ignore sandboxed history errors
+    }
+  }, []);
 
   // Auto-reconnect Firestore when hotspot/mobile data returns or tab resumes from background
   useEffect(() => {
@@ -620,7 +651,13 @@ export default function App() {
       void reconnectFirestoreNetwork(false, true).then(async () => {
         const code = activeRoomCodeRef.current;
         if (!code || !auth.currentUser) return;
-        const fresh = await fetchRoomFromServer(code);
+        const [fresh, moves] = await Promise.all([
+          fetchPvpRoomFromServer(code),
+          fetchPvpMovesFromServer(code),
+        ]);
+        if (moves.length > 0) {
+          onlineMovesRef.current = moves;
+        }
         if (fresh) {
           setOnlineReconnecting(false);
           setOnlineError(null);
@@ -639,39 +676,53 @@ export default function App() {
     };
   }, []);
 
-  // Detach active Firestore room subscription
-  const detachRoom = useCallback((deleteIfWaiting = false) => {
-    const curr = stateRef.current.onlineRoom;
-    roomUnsubRef.current?.();
-    roomUnsubRef.current = null;
-    if (roomReconnectTimerRef.current) {
-      window.clearTimeout(roomReconnectTimerRef.current);
-      roomReconnectTimerRef.current = null;
-    }
-    clearTimeout(matchRevealTimerRef.current ?? undefined);
-    matchRevealTimerRef.current = null;
-    matchRevealPendingRef.current = false;
-    activeRoomCodeRef.current = null;
-    onlineMovesSanRef.current = [];
-    moveInFlightRef.current = false;
-    setMoveSubmitting(false);
-    setOnlineReconnecting(false);
-    lastProcessedMoveCountRef.current = -1;
-    lastProcessedEmoteNonceRef.current = 0;
-    timeoutClaimedRef.current = false;
-    setQuickMatchSearching(false);
-    if (deleteIfWaiting && curr && curr.status === 'waiting' && curr.hostUid === stateRef.current.authUser?.uid) {
-      void deleteWaitingRoom(curr.roomCode);
-    }
-  }, []);
+  // Detach active Firestore PvP session & matchmaking ticket
+  const detachRoom = useCallback(
+    (deleteIfWaiting = false) => {
+      const curr = stateRef.current.onlineRoom;
+      roomUnsubRef.current?.();
+      roomUnsubRef.current = null;
+      queueUnsubRef.current?.();
+      queueUnsubRef.current = null;
+      if (roomReconnectTimerRef.current) {
+        window.clearTimeout(roomReconnectTimerRef.current);
+        roomReconnectTimerRef.current = null;
+      }
+      clearTimeout(matchRevealTimerRef.current ?? undefined);
+      matchRevealTimerRef.current = null;
+      matchRevealPendingRef.current = false;
+      activeRoomCodeRef.current = null;
+      onlineMovesSanRef.current = [];
+      onlineMovesRef.current = [];
+      oppPresenceMapRef.current = {};
+      setOppPresenceMap({});
+      moveInFlightRef.current = false;
+      setMoveSubmitting(false);
+      setOnlineReconnecting(false);
+      lastProcessedMatchSeqRef.current = -1;
+      lastProcessedMoveCountRef.current = -1;
+      lastProcessedEmoteNonceRef.current = 0;
+      timeoutClaimedRef.current = false;
+      setQuickMatchSearching(false);
+      syncRoomUrlParam(null);
+      if (deleteIfWaiting) {
+        void leaveMatchmakingQueue();
+        if (curr && curr.status === 'waiting' && curr.hostUid === stateRef.current.authUser?.uid) {
+          void deleteWaitingPvpRoom(curr.roomCode);
+        }
+      }
+    },
+    [syncRoomUrlParam],
+  );
 
   const processRoomSnapshot = useCallback(
-    (room: FirebaseRoomDoc, snapToState = false) => {
+    (room: PvpRoomDoc, snapToState = false) => {
       setOnlineRoom(room);
       setOnlineError(null);
       setOnlineReconnecting(false);
-      const uid = stateRef.current.authUser?.uid;
-      const myColor: PieceColor = room.whiteUid === uid ? 'w' : 'b';
+      const uid = stateRef.current.authUser?.uid ?? '';
+      const role = resolvePvpRole(room, uid);
+      const myColor = role.myColor;
 
       // Handle incoming preset emotes
       if (
@@ -695,14 +746,16 @@ export default function App() {
         return;
       }
 
+      syncRoomUrlParam(room.roomCode);
+
       // While the matchmaking reveal card is on screen, hold state transitions until the reveal ends
       if (matchRevealPendingRef.current && lastProcessedMoveCountRef.current !== -1) {
         return;
       }
 
-      const isFirstSync = lastProcessedMoveCountRef.current === -1;
-      const isRematchReset = room.moveCount === 0 && lastProcessedMoveCountRef.current > 0;
-      const hasNewMove = room.moveCount > lastProcessedMoveCountRef.current;
+      const isFirstSync = lastProcessedMatchSeqRef.current === -1 || lastProcessedMoveCountRef.current === -1;
+      const isRematchReset = !isFirstSync && room.matchSeq !== lastProcessedMatchSeqRef.current;
+      const hasNewMove = !isFirstSync && !isRematchReset && room.moveCount > lastProcessedMoveCountRef.current;
 
       setMode('online');
       setGameVariant(room.gameVariant);
@@ -710,7 +763,7 @@ export default function App() {
       setBlackChecks(room.blackChecks);
       timeoutClaimedRef.current = false;
 
-      const applyOnlineRatingResult = (parsedOutcome: GameOutcome, targetRoom: FirebaseRoomDoc = room) => {
+      const applyOnlineRatingResult = (parsedOutcome: GameOutcome, targetRoom: PvpRoomDoc = room) => {
         if (!uid) return;
         const currentMovesSan = [...onlineMovesSanRef.current];
         void updateUserRatingOnMatchEnd(uid, targetRoom, {
@@ -743,7 +796,7 @@ export default function App() {
         });
       };
 
-      const enterRoomLive = (targetRoom: FirebaseRoomDoc = room) => {
+      const enterRoomLive = (targetRoom: PvpRoomDoc = room) => {
         matchRevealPendingRef.current = false;
         setShowMultiplayer(false);
         setQuickMatchSearching(false);
@@ -758,21 +811,29 @@ export default function App() {
         setReplayFrames(null);
         setReplayMeta(null);
         setReplayPlaying(false);
-        setHistory([]);
-        onlineMovesSanRef.current = [];
-        const initialOutcome = parseOnlineOutcome(targetRoom);
+
+        const loggedMoves = reconstructMovesFromLogs(
+          onlineMovesRef.current,
+          targetRoom.matchSeq,
+          targetRoom.gameVariant,
+        );
+        setHistory(loggedMoves);
+        onlineMovesSanRef.current = loggedMoves.map((m) => m.san);
+
+        const initialOutcome = parsePvpRoomOutcome(targetRoom);
         setOutcome(initialOutcome);
         if (targetRoom.gameVariant !== 'dama') {
-          if (targetRoom.moveCount === 0) {
-            matchInitialFenRef.current = targetRoom.stateStr;
-          } else if (targetRoom.gameVariant !== 'chess960') {
-            matchInitialFenRef.current = getInitialStateStrForVariant(targetRoom.gameVariant);
-          } else {
-            matchInitialFenRef.current = undefined;
-          }
+          matchInitialFenRef.current =
+            targetRoom.initialStateStr ||
+            (targetRoom.moveCount === 0
+              ? targetRoom.stateStr
+              : targetRoom.gameVariant !== 'chess960'
+                ? getInitialStateStrForVariant(targetRoom.gameVariant)
+                : undefined);
         } else {
           matchInitialFenRef.current = undefined;
         }
+        lastProcessedMatchSeqRef.current = targetRoom.matchSeq;
         lastProcessedMoveCountRef.current = targetRoom.moveCount;
 
         const ctrl = controllerRef.current;
@@ -801,6 +862,7 @@ export default function App() {
       };
 
       if (isFirstSync || isRematchReset) {
+        lastProcessedMatchSeqRef.current = room.matchSeq;
         lastProcessedMoveCountRef.current = room.moveCount;
         setLastRatingDelta(null);
 
@@ -812,47 +874,25 @@ export default function App() {
           Boolean(room.guestUid);
 
         if (showMatchReveal) {
-          const myRating =
-            myColor === 'w'
-              ? (room.whiteRating ?? room.hostRating ?? 1200)
-              : (room.blackRating ?? room.guestRating ?? 1200);
-          const oppRating =
-            myColor === 'w'
-              ? (room.blackRating ?? room.guestRating ?? 1200)
-              : (room.whiteRating ?? room.hostRating ?? 1200);
-          const myName =
-            room.whiteUid === room.hostUid
-              ? (myColor === 'w' ? room.hostName : room.guestName || 'Commander')
-              : (myColor === 'b' ? room.hostName : room.guestName || 'Commander');
-          const oppName =
-            room.whiteUid === room.hostUid
-              ? (myColor === 'w' ? room.guestName || 'Opponent' : room.hostName)
-              : (myColor === 'b' ? room.guestName || 'Opponent' : room.hostName);
           matchRevealPendingRef.current = true;
           setQuickMatchSearching(false);
           setShowMultiplayer(true);
           setMatchedPreview({
-            myName,
-            myRating,
+            myName: role.myName,
+            myRating: role.myRating,
             myColor,
-            oppName,
-            oppRating,
+            oppName: role.oppName,
+            oppRating: role.oppRating,
             gameVariant: room.gameVariant,
             timeControlSeconds: room.timeControlSeconds,
           });
           clearTimeout(matchRevealTimerRef.current ?? undefined);
           matchRevealTimerRef.current = window.setTimeout(() => {
             matchRevealPendingRef.current = false;
-            enterRoomLive(room);
             const latest = stateRef.current.onlineRoom;
-            if (
-              latest &&
-              latest.roomCode === room.roomCode &&
-              (latest.moveCount > room.moveCount || latest.status === 'ended')
-            ) {
-              processRoomSnapshotRef.current(latest, true);
-            }
-          }, 1300);
+            const target = latest && latest.roomCode === room.roomCode ? latest : room;
+            enterRoomLive(target);
+          }, 1250);
         } else {
           enterRoomLive(room);
         }
@@ -861,6 +901,7 @@ export default function App() {
 
       if (hasNewMove && room.lastFrom && room.lastTo) {
         const previousCount = lastProcessedMoveCountRef.current;
+        lastProcessedMatchSeqRef.current = room.matchSeq;
         lastProcessedMoveCountRef.current = room.moveCount;
         setSelectedSquare(null);
 
@@ -887,10 +928,14 @@ export default function App() {
           fenAfter: room.stateStr,
           moveNumber: room.moveCount,
         };
-        onlineMovesSanRef.current = [...onlineMovesSanRef.current, movePayload.san];
-        setHistory((prev) => [...prev, movePayload]);
+        setHistory((prev) => {
+          if (prev.some((m) => m.moveNumber === movePayload.moveNumber)) return prev;
+          const next = [...prev, movePayload];
+          onlineMovesSanRef.current = next.map((m) => m.san);
+          return next;
+        });
 
-        const parsedOutcome = parseOnlineOutcome(room);
+        const parsedOutcome = parsePvpRoomOutcome(room);
         const ctrl = controllerRef.current;
         const shouldSnap = snapToState || room.moveCount - previousCount > 1;
 
@@ -940,37 +985,70 @@ export default function App() {
           }
         }
       } else if (room.status === 'ended') {
-        const parsedOutcome = parseOnlineOutcome(room);
+        const parsedOutcome = parsePvpRoomOutcome(room);
         setOutcome(parsedOutcome);
         if (parsedOutcome) {
           applyOnlineRatingResult(parsedOutcome, room);
         }
+      } else if (snapToState) {
+        setSelectedSquare(null);
+        const ctrl = controllerRef.current;
+        if (room.gameVariant === 'dama') {
+          const parsed = deserializeDamaState(room.stateStr);
+          damaRef.current = parsed;
+          setDamaState(parsed);
+          ctrl?.syncBoardInstant(damaStateToBoardPieces(parsed));
+          if (parsed.turn === myColor && parsed.chainSquare) {
+            setSelectedSquare(parsed.chainSquare);
+          }
+        } else {
+          chessRef.current.load(room.stateStr);
+          setFen(room.stateStr);
+          ctrl?.syncBoardInstant(getBoardPieces(chessRef.current));
+        }
       }
     },
-    [flashNotice],
+    [flashNotice, syncRoomUrlParam],
   );
   processRoomSnapshotRef.current = processRoomSnapshot;
 
-  // Subscribe to a Firebase Firestore room & sync moves/battles/emotes cleanly
+  // Subscribe to a Firestore PvP session (/pvpRooms + /moves + /presence)
   const attachToRoom = useCallback(
     (roomCode: string) => {
       detachRoom(false);
       activeRoomCodeRef.current = roomCode;
-      roomUnsubRef.current = subscribeToRoom(
-        roomCode,
-        (room) => {
+      roomUnsubRef.current = subscribeToPvpSession(roomCode, {
+        onRoom: (room) => {
           processRoomSnapshotRef.current(room, false);
         },
-        () => {
-          if (switchingRoomRef.current === roomCode) {
-            switchingRoomRef.current = null;
-            return;
-          }
+        onRoomRemoved: () => {
           flashNotice('Room was closed.');
           setOnlineRoom(null);
           detachRoom(false);
         },
-        (err) => {
+        onMoves: (moves) => {
+          onlineMovesRef.current = moves;
+          const curr = stateRef.current.onlineRoom;
+          if (
+            curr &&
+            curr.roomCode === roomCode &&
+            lastProcessedMatchSeqRef.current === curr.matchSeq
+          ) {
+            const reconstructed = reconstructMovesFromLogs(moves, curr.matchSeq, curr.gameVariant);
+            if (reconstructed.length > 0) {
+              setHistory((prev) => {
+                if (reconstructed.length < prev.length) return prev;
+                onlineMovesSanRef.current = reconstructed.map((m) => m.san);
+                return reconstructed;
+              });
+            }
+          }
+        },
+        onPresence: (seenMap) => {
+          oppPresenceMapRef.current = seenMap;
+          setOppPresenceMap(seenMap);
+        },
+        onError: (err) => {
           const info = classifyOnlineError(err);
           setOnlineError(info.userMessage);
           if (
@@ -993,7 +1071,7 @@ export default function App() {
             flashNotice(info.userMessage);
           }
         },
-      );
+      });
     },
     [detachRoom, flashNotice],
   );
@@ -1033,6 +1111,7 @@ export default function App() {
     if (!targetName) return;
     setOnlineError(null);
     setOnlineBusy(true);
+    setOnlineAction('username');
     try {
       if (authUser) {
         const savedName = await verifyAndSaveUsername(targetName);
@@ -1062,19 +1141,20 @@ export default function App() {
       throw err;
     } finally {
       setOnlineBusy(false);
+      setOnlineAction('idle');
     }
   };
 
   const handleCreateOnlineRoom = async () => {
     setOnlineBusy(true);
+    setOnlineAction('create');
     setOnlineError(null);
     try {
-      const code = await createOnlineRoom(
+      const code = await createPrivatePvpRoom(
         nickname,
         gameVariant,
         timeControl,
         userProfile.rating,
-        false,
         timeControl > 0 ? incrementSeconds : 0,
       );
       attachToRoom(code);
@@ -1082,6 +1162,7 @@ export default function App() {
       setOnlineError(err instanceof Error ? err.message : 'Could not create room.');
     } finally {
       setOnlineBusy(false);
+      setOnlineAction('idle');
     }
   };
 
@@ -1093,24 +1174,58 @@ export default function App() {
       return;
     }
     setOnlineBusy(true);
+    setOnlineAction('join');
     setOnlineError(null);
     try {
-      const room = await joinOnlineRoom(code, nickname, userProfile.rating);
+      const room = await joinPrivatePvpRoom(code, nickname, userProfile.rating);
       attachToRoom(room.roomCode);
     } catch (err) {
       setOnlineError(err instanceof Error ? err.message : 'Could not join room.');
     } finally {
       setOnlineBusy(false);
+      setOnlineAction('idle');
     }
   };
 
+  const runExpandingMatchScan = useCallback(
+    async (maxDiff: number, forceBroadened = false) => {
+      if (!stateRef.current.quickMatchSearching || matchPollBusyRef.current) return;
+      matchPollBusyRef.current = true;
+      try {
+        const res = await scanAndClaimQueueMatch({
+          gameVariant,
+          timeControlSeconds: timeControl,
+          incrementSeconds: timeControl > 0 ? incrementSeconds : 0,
+          userRating: userProfile.rating,
+          maxRatingDiff: maxDiff,
+          forceBroadened,
+        });
+        setQueueActivity(res.queueActivity);
+        if (res.matchedRoomCode && !activeRoomCodeRef.current) {
+          queueUnsubRef.current?.();
+          queueUnsubRef.current = null;
+          void leaveMatchmakingQueue();
+          attachToRoom(res.matchedRoomCode);
+        }
+      } catch {
+        // Retry cleanly on next tick
+      } finally {
+        matchPollBusyRef.current = false;
+      }
+    },
+    [attachToRoom, gameVariant, incrementSeconds, timeControl, userProfile.rating],
+  );
+
   const handleQuickMatch = async () => {
-    if (!auth.currentUser) {
+    const user = auth.currentUser;
+    if (!user) {
       setShowMultiplayer(true);
       setOnlineError('Sign in with Google first to find an online battle.');
       return;
     }
+    detachRoom(true);
     setOnlineBusy(true);
+    setOnlineAction('queue');
     setOnlineError(null);
     setSearchSeconds(0);
     setSearchWindow(100);
@@ -1120,60 +1235,37 @@ export default function App() {
     lastSearchScanRef.current = Date.now();
     lastHeartbeatRef.current = Date.now();
     try {
-      const result = await findBattleMatchmaking(
+      await enterMatchmakingQueue(
         nickname,
         userProfile.rating,
         gameVariant,
         timeControl,
-        100,
         timeControl > 0 ? incrementSeconds : 0,
       );
-      setQueueActivity(result.queueActivity);
-      if (result.created) {
-        setQuickMatchSearching(true);
-      }
-      attachToRoom(result.roomCode);
+      setQuickMatchSearching(true);
+      stateRef.current.quickMatchSearching = true;
+      queueUnsubRef.current = subscribeToMyQueueTicket(
+        user.uid,
+        (matchedCode) => {
+          if (activeRoomCodeRef.current === matchedCode) return;
+          queueUnsubRef.current?.();
+          queueUnsubRef.current = null;
+          attachToRoom(matchedCode);
+        },
+        (err) => {
+          setOnlineError(classifyOnlineError(err).userMessage);
+        },
+      );
+      void runExpandingMatchScan(100, false);
     } catch (err) {
       setOnlineError(err instanceof Error ? err.message : 'Battle matchmaking failed.');
       setQuickMatchSearching(false);
+      stateRef.current.quickMatchSearching = false;
     } finally {
       setOnlineBusy(false);
+      setOnlineAction('idle');
     }
   };
-
-  const runExpandingMatchScan = useCallback(
-    async (maxDiff: number, forceBroadened = false) => {
-      const currRoom = stateRef.current.onlineRoom;
-      if (!currRoom || currRoom.status !== 'waiting' || matchPollBusyRef.current) return;
-      matchPollBusyRef.current = true;
-      switchingRoomRef.current = currRoom.roomCode;
-      let matchedCode: string | null = null;
-      try {
-        const res = await trySwitchWaitingRoomToMatch(
-          currRoom.roomCode,
-          nickname,
-          userProfile.rating,
-          gameVariant,
-          timeControl,
-          maxDiff,
-          forceBroadened,
-        );
-        setQueueActivity(res.queueActivity);
-        if (res.matchedRoomCode) {
-          matchedCode = res.matchedRoomCode;
-          attachToRoom(res.matchedRoomCode);
-        }
-      } catch {
-        // Retry cleanly on next tick
-      } finally {
-        if (!matchedCode && switchingRoomRef.current === currRoom.roomCode) {
-          switchingRoomRef.current = null;
-        }
-        matchPollBusyRef.current = false;
-      }
-    },
-    [attachToRoom, gameVariant, nickname, timeControl, userProfile.rating],
-  );
 
   const handleBroadenSearch = useCallback(() => {
     setSearchBroadened(true);
@@ -1182,7 +1274,7 @@ export default function App() {
     void runExpandingMatchScan(4000, true);
   }, [runExpandingMatchScan]);
 
-  // Active matchmaking expansion + re-scan + heartbeat loop
+  // Active matchmaking expansion + re-scan + ticket heartbeat loop
   useEffect(() => {
     if (!quickMatchSearching) {
       if (searchTimerRef.current) {
@@ -1202,16 +1294,13 @@ export default function App() {
         setSearchWindow(stage.maxDiff);
 
         const now = Date.now();
-        // Re-scan waiting rooms every 3.5 seconds as the bracket expands
-        if (now - lastSearchScanRef.current >= 3500) {
+        if (now - lastSearchScanRef.current >= 3000) {
           lastSearchScanRef.current = now;
-          void runExpandingMatchScan(stage.maxDiff, searchBroadened);
+          void runExpandingMatchScan(stage.maxDiff, searchBroadened || next >= 6);
         }
-        // Refresh our waiting room timestamp every 25s so stale closed tabs expire automatically
-        const waitingCode = stateRef.current.onlineRoom?.roomCode;
-        if (waitingCode && stateRef.current.onlineRoom?.status === 'waiting' && now - lastHeartbeatRef.current >= 25000) {
+        if (now - lastHeartbeatRef.current >= 20000) {
           lastHeartbeatRef.current = now;
-          void heartbeatWaitingRoom(waitingCode);
+          void heartbeatMatchmakingTicket();
         }
         return next;
       });
@@ -1417,7 +1506,13 @@ export default function App() {
   );
 
   const resyncRoomFromServer = useCallback(async (roomCode: string) => {
-    const fresh = await fetchRoomFromServer(roomCode);
+    const [fresh, moves] = await Promise.all([
+      fetchPvpRoomFromServer(roomCode),
+      fetchPvpMovesFromServer(roomCode),
+    ]);
+    if (moves.length > 0) {
+      onlineMovesRef.current = moves;
+    }
     if (!fresh) return;
     processRoomSnapshotRef.current(fresh, true);
   }, []);
@@ -1428,113 +1523,14 @@ export default function App() {
       if (!room || room.status !== 'active') return;
       if (moveInFlightRef.current) return;
 
-      const incMs = room.timeControlSeconds > 0 ? (room.incrementSeconds ?? 0) * 1000 : 0;
-      const elapsedMs = Math.max(0, getEstimatedServerNowMs() - timestampToMs(room.lastTurnAt));
-      const wMs = room.timeControlSeconds > 0 && room.turn === 'w'
-        ? Math.min(900000, Math.max(0, room.whiteClockMs - elapsedMs) + incMs)
-        : room.whiteClockMs;
-      const bMs = room.timeControlSeconds > 0 && room.turn === 'b'
-        ? Math.min(900000, Math.max(0, room.blackClockMs - elapsedMs) + incMs)
-        : room.blackClockMs;
       setHintSquares(null);
-
-      if (room.gameVariant === 'dama') {
-        const res = applyDamaMove(damaRef.current, from, to);
-        if (!res) return;
-        const outcomeNow = getDamaOutcome(res.nextState);
-        moveInFlightRef.current = true;
-        setMoveSubmitting(true);
-        try {
-          const commitRes = await commitRoomMove(
-            room,
-            {
-              stateStr: serializeDamaState(res.nextState),
-              turn: res.nextState.turn,
-              whiteClockMs: wMs,
-              blackClockMs: bMs,
-              whiteChecks: 0,
-              blackChecks: 0,
-              lastFrom: from,
-              lastTo: to,
-              lastSan: `${from}${res.move.capturedSquare ? '×' : '-'}${to}${res.move.promotes ? '♛' : ''}`,
-              lastPiece: res.move.promotes ? 'k' : 'p',
-              lastCaptured: res.move.capturedSquare ? 'p' : '',
-              lastCapturedSquare: res.move.capturedSquare ?? '',
-              lastFlags: res.move.capturedSquare ? 'c' : 'n',
-              lastPromotion: res.move.promotes ? 'k' : '',
-              status: outcomeNow ? 'ended' : 'active',
-              winner: outcomeNow ? outcomeNow.winner : '',
-              endReason: outcomeNow ? outcomeNow.reason : '',
-              incrementMs: incMs,
-            },
-            (attempt, max) => {
-              flashNotice(`Slow connection — retrying move (${attempt}/${max})...`);
-            },
-          );
-          const expectedCount = commitRes.moveCount;
-          window.setTimeout(() => {
-            if (activeRoomCodeRef.current === room.roomCode && lastProcessedMoveCountRef.current < expectedCount) {
-              void resyncRoomFromServer(room.roomCode);
-            }
-          }, 320);
-        } catch (err) {
-          const info = classifyOnlineError(err);
-          flashNotice(info.userMessage);
-          if (info.kind === 'stale_turn' || info.kind === 'permission' || info.kind === 'match_ended' || info.kind === 'room_closed') {
-            void resyncRoomFromServer(room.roomCode);
-          }
-        } finally {
-          moveInFlightRef.current = false;
-          setMoveSubmitting(false);
-        }
-        return;
-      }
-
-      const sim = new Chess(chessRef.current.fen());
-      let mv;
-      try {
-        mv = sim.move({ from, to, promotion });
-      } catch {
-        return;
-      }
-      if (!mv) return;
-      const gaveCheck = sim.isCheck();
-      const nextWC =
-        room.gameVariant === 'three_check'
-          ? Math.min(3, room.whiteChecks + (gaveCheck && mv.color === 'w' ? 1 : 0))
-          : 0;
-      const nextBC =
-        room.gameVariant === 'three_check'
-          ? Math.min(3, room.blackChecks + (gaveCheck && mv.color === 'b' ? 1 : 0))
-          : 0;
-      const outcomeNow = getVariantOutcome(sim, room.gameVariant, nextWC, nextBC);
-      const payload = moveToPayload(mv, sim.fen(), room.moveCount + 1);
-
       moveInFlightRef.current = true;
       setMoveSubmitting(true);
       try {
-        const commitRes = await commitRoomMove(
-          room,
-          {
-            stateStr: sim.fen(),
-            turn: sim.turn() as PieceColor,
-            whiteClockMs: wMs,
-            blackClockMs: bMs,
-            whiteChecks: nextWC,
-            blackChecks: nextBC,
-            lastFrom: mv.from,
-            lastTo: mv.to,
-            lastSan: mv.san,
-            lastPiece: mv.piece,
-            lastCaptured: mv.captured ?? '',
-            lastCapturedSquare: payload.capturedSquare ?? '',
-            lastFlags: mv.flags,
-            lastPromotion: mv.promotion ?? '',
-            status: outcomeNow ? 'ended' : 'active',
-            winner: outcomeNow ? outcomeNow.winner : '',
-            endReason: outcomeNow ? outcomeNow.reason : '',
-            incrementMs: incMs,
-          },
+        const commitRes = await submitPvpMove(
+          room.roomCode,
+          room.moveCount,
+          { from, to, promotion },
           (attempt, max) => {
             flashNotice(`Slow connection — retrying move (${attempt}/${max})...`);
           },
@@ -1544,11 +1540,19 @@ export default function App() {
           if (activeRoomCodeRef.current === room.roomCode && lastProcessedMoveCountRef.current < expectedCount) {
             void resyncRoomFromServer(room.roomCode);
           }
-        }, 320);
+        }, 650);
       } catch (err) {
         const info = classifyOnlineError(err);
         flashNotice(info.userMessage);
-        if (info.kind === 'stale_turn' || info.kind === 'permission' || info.kind === 'match_ended' || info.kind === 'room_closed') {
+        if (
+          info.kind === 'stale_turn' ||
+          info.kind === 'permission' ||
+          info.kind === 'match_ended' ||
+          info.kind === 'room_closed'
+        ) {
+          if (info.kind === 'permission') {
+            void reconnectFirestoreNetwork(true, false);
+          }
           void resyncRoomFromServer(room.roomCode);
         }
       } finally {
@@ -1827,7 +1831,7 @@ export default function App() {
   const startLocalGame = useCallback(
     (nextMode: 'local' | 'ai', difficulty?: AIDifficulty, fromGesture = true, variantOverride?: GameVariant) => {
       if (fromGesture) soundEngine.unlock();
-      if (stateRef.current.mode === 'online') {
+      if (stateRef.current.mode === 'online' || stateRef.current.quickMatchSearching || stateRef.current.onlineRoom) {
         detachRoom(true);
       }
       const v = variantOverride ?? stateRef.current.gameVariant;
@@ -2078,7 +2082,7 @@ export default function App() {
         tone: 'danger',
         onConfirm: () => {
           setConfirmState(null);
-          void resignRoom(roomSnapshot, colorSnapshot).catch(() => {}).finally(() => {
+          void resignPvpMatch(roomSnapshot.roomCode, colorSnapshot).catch(() => {}).finally(() => {
             handleReturnToTitle();
           });
         },
@@ -2225,19 +2229,46 @@ export default function App() {
 
           <div className="flex flex-col items-center gap-1.5 sm:gap-2 short-compact-gap w-full max-w-md pointer-events-auto">
             {!showMultiplayer && (quickMatchSearching || onlineRoom?.status === 'waiting') && (
-              <button
-                type="button"
-                onClick={() => setShowMultiplayer(true)}
-                className="panel-stone w-full rounded-lg py-1.5 px-3 flex items-center justify-between gap-2 border border-amber-400/60 bg-amber-950/75 hover:bg-amber-900/80 text-xs text-amber-100 cursor-pointer"
-              >
-                <span className="inline-flex items-center gap-2 font-semibold">
-                  <span className="w-2 h-2 rounded-full bg-amber-400 animate-ping" />
-                  {quickMatchSearching
-                    ? `Finding Battle (${searchSeconds}s · ±${searchWindow} PTS)...`
-                    : `Private Room ${onlineRoom?.roomCode} Waiting`}
-                </span>
-                <span className="text-[11px] font-bold uppercase tracking-wider text-amber-300">Open</span>
-              </button>
+              <div className="panel-stone w-full rounded-lg py-1.5 px-3 flex items-center justify-between gap-2 border border-amber-400/60 bg-amber-950/80 text-xs text-amber-100">
+                <button
+                  type="button"
+                  onClick={() => setShowMultiplayer(true)}
+                  className="inline-flex items-center gap-2 font-semibold text-left min-w-0 flex-1 cursor-pointer hover:text-white"
+                >
+                  <Loader2 className="w-3.5 h-3.5 text-amber-400 animate-spin shrink-0" />
+                  <span className="truncate tabular-nums">
+                    {quickMatchSearching
+                      ? `Finding Battle · ${String(Math.floor(searchSeconds / 60)).padStart(2, '0')}:${String(searchSeconds % 60).padStart(2, '0')} · ${searchWindow >= 1500 ? 'Open' : `±${searchWindow} PTS`}`
+                      : `Private Room ${onlineRoom?.roomCode} Waiting`}
+                  </span>
+                </button>
+                <div className="flex items-center gap-2 shrink-0">
+                  {quickMatchSearching && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        clearTimeout(matchRevealTimerRef.current ?? undefined);
+                        setQuickMatchSearching(false);
+                        setSearchBroadened(false);
+                        setQueueActivity(null);
+                        setMatchedPreview(null);
+                        detachRoom(true);
+                        setOnlineRoom(null);
+                      }}
+                      className="text-[11px] font-semibold text-stone-300 hover:text-rose-300 cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => setShowMultiplayer(true)}
+                    className="text-[11px] font-bold uppercase tracking-wider text-amber-300 hover:text-amber-100 cursor-pointer"
+                  >
+                    Open
+                  </button>
+                </div>
+              </div>
             )}
             {/* Game Mode / Variant Selector */}
             <div className="panel-stone-subtle rounded-lg p-1 w-full grid grid-cols-5 gap-1">
@@ -2568,7 +2599,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() =>
-                          void claimRoomDisconnect(onlineRoom, myOnlineColor).catch((err) =>
+                          void claimPvpDisconnect(onlineRoom.roomCode, myOnlineColor).catch((err) =>
                             flashNotice(classifyOnlineError(err).userMessage),
                           )
                         }
@@ -2603,7 +2634,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() =>
-                    void respondRoomDraw(onlineRoom, true).catch((err) =>
+                    void respondPvpDraw(onlineRoom.roomCode, true).catch((err) =>
                       flashNotice(classifyOnlineError(err).userMessage),
                     )
                   }
@@ -2614,7 +2645,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() =>
-                    void respondRoomDraw(onlineRoom, false).catch((err) =>
+                    void respondPvpDraw(onlineRoom.roomCode, false).catch((err) =>
                       flashNotice(classifyOnlineError(err).userMessage),
                     )
                   }
@@ -2675,7 +2706,7 @@ export default function App() {
                     key={em.id}
                     type="button"
                     onClick={() => {
-                      void sendRoomEmote(onlineRoom, em.id);
+                      void sendPvpEmote(onlineRoom, em.id);
                       setShowEmotes(false);
                     }}
                     className="btn-secondary-iron rounded-lg px-2.5 py-1.5 text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
@@ -2909,7 +2940,7 @@ export default function App() {
                         type="button"
                         disabled={Boolean(outcome) || onlineRoom.drawOfferFrom !== ''}
                         onClick={() =>
-                          void offerRoomDraw(onlineRoom, myOnlineColor)
+                          void offerPvpDraw(onlineRoom.roomCode, myOnlineColor)
                             .then(() => flashNotice('Draw offer sent.'))
                             .catch((err) => flashNotice(classifyOnlineError(err).userMessage))
                         }
@@ -2933,7 +2964,7 @@ export default function App() {
                             tone: 'danger',
                             onConfirm: () => {
                               setConfirmState(null);
-                              void resignRoom(roomSnapshot, colorSnapshot).catch((err) =>
+                              void resignPvpMatch(roomSnapshot.roomCode, colorSnapshot).catch((err) =>
                                 flashNotice(classifyOnlineError(err).userMessage),
                               );
                             },
@@ -3082,6 +3113,7 @@ export default function App() {
           matchedPreview={matchedPreview}
           onBroadenSearch={handleBroadenSearch}
           busy={onlineBusy}
+          activeAction={onlineAction}
           error={onlineError}
           onCreateRoom={() => void handleCreateOnlineRoom()}
           onJoinRoom={(code) => void handleJoinOnlineRoom(code)}
@@ -3186,7 +3218,7 @@ export default function App() {
           onRestart={handleRestart}
           onRematch={() => {
             if (onlineRoom) {
-              void requestRoomRematch(onlineRoom).catch((err) =>
+              void requestPvpRematch(onlineRoom.roomCode).catch((err) =>
                 flashNotice(classifyOnlineError(err).userMessage),
               );
             }

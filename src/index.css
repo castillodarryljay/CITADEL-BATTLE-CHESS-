@@ -166,6 +166,32 @@
   animation: vs-slam 280ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
+@keyframes radar-orbit {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.radar-orbit {
+  animation: radar-orbit 5.5s linear infinite;
+}
+
+@keyframes radar-sweep {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(320%);
+  }
+}
+
+.radar-sweep {
+  animation: radar-sweep 1.8s ease-in-out infinite;
+}
+
 button:focus-visible,
 input:focus-visible,
 select:focus-visible {
@@ -176,7 +202,9 @@ select:focus-visible {
 @media (prefers-reduced-motion: reduce) {
   .crest-pop,
   .turn-pulse,
-  .vs-slam {
+  .vs-slam,
+  .radar-orbit,
+  .radar-sweep {
     animation: none !important;
   }
 }

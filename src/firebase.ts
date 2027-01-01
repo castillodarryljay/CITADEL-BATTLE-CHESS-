@@ -11,11 +11,11 @@ import firebaseConfig from '../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
 
-// Use auto-detected long polling so mobile hotspots / CGNAT cellular links never stall on WebChannel drops
+// Force HTTP long polling so mobile hotspots / carrier CGNAT links never stall on WebChannel half-open drops
 export const db = initializeFirestore(
   app,
   {
-    experimentalAutoDetectLongPolling: true,
+    experimentalForceLongPolling: true,
   },
   firebaseConfig.firestoreDatabaseId,
 );

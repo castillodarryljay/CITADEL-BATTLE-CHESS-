@@ -41,6 +41,17 @@ export function UpdatePrompt() {
   });
 
   useEffect(() => {
+    if (!import.meta.env.DEV || typeof navigator === 'undefined' || !('serviceWorker' in navigator)) {
+      return;
+    }
+    void navigator.serviceWorker.getRegistrations().then((regs) => {
+      for (const reg of regs) {
+        void reg.unregister();
+      }
+    });
+  }, []);
+
+  useEffect(() => {
     return () => {
       cleanupRef.current?.();
       cleanupRef.current = null;

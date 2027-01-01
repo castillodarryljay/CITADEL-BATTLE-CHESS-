@@ -3,8 +3,10 @@ import {
   Check,
   Copy,
   Link2,
+  Loader2,
   LogIn,
   LogOut,
+  Radio,
   ShieldCheck,
   Smartphone,
   Swords,
@@ -56,6 +58,7 @@ interface MultiplayerModalProps {
   matchedPreview?: MatchedOpponentPreview | null;
   onBroadenSearch?: () => void;
   busy: boolean;
+  activeAction?: 'idle' | 'queue' | 'create' | 'join' | 'username';
   error: string | null;
   onCreateRoom: () => void;
   onJoinRoom: (code: string) => void;
@@ -99,6 +102,7 @@ export function MultiplayerModal({
   matchedPreview = null,
   onBroadenSearch,
   busy,
+  activeAction = 'idle',
   error,
   onCreateRoom,
   onJoinRoom,
@@ -397,107 +401,192 @@ export function MultiplayerModal({
                 </button>
               </div>
             ) : quickMatchSearching ? (
-              <div className="space-y-4 text-center py-3">
-                <div className="relative w-16 h-16 mx-auto flex items-center justify-center">
-                  <div className="absolute inset-0 rounded-full border-2 border-amber-500/35 animate-ping" />
-                  <div className="w-14 h-14 rounded-full bg-stone-950 border-2 border-amber-400 flex items-center justify-center text-amber-300 shadow-[0_0_20px_rgba(245,158,11,0.22)]">
-                    <Swords className="w-7 h-7" />
-                  </div>
-                </div>
+              (() => {
+                const mins = Math.floor(searchSeconds / 60);
+                const secs = searchSeconds % 60;
+                const formattedElapsed = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+                const stages = [
+                  { key: 'exact', label: '±100', threshold: 0 },
+                  { key: 'close', label: '±200', threshold: 5 },
+                  { key: 'balanced', label: '±325', threshold: 10 },
+                  { key: 'wide', label: '±500', threshold: 15 },
+                  { key: 'open', label: 'Open', threshold: 23 },
+                ];
+                const currentStageIdx = isOpenBracket
+                  ? 4
+                  : searchSeconds >= 15
+                    ? 3
+                    : searchSeconds >= 10
+                      ? 2
+                      : searchSeconds >= 5
+                        ? 1
+                        : 0;
+                const nextExpandThreshold =
+                  currentStageIdx === 0
+                    ? 5
+                    : currentStageIdx === 1
+                      ? 10
+                      : currentStageIdx === 2
+                        ? 15
+                        : currentStageIdx === 3
+                          ? 23
+                          : null;
+                const secsUntilExpand =
+                  nextExpandThreshold !== null ? Math.max(1, nextExpandThreshold - searchSeconds) : null;
+                const activeStatusLine = isOpenBracket
+                  ? 'Scanning all online commanders in this mode...'
+                  : `Scanning opponents within ${activeMin} – ${activeMax} PTS...`;
 
-                <div className="space-y-1">
-                  <h3 className="font-display text-lg font-bold text-amber-100 tracking-wide">
-                    Searching for Opponent
-                  </h3>
-                  <p className="text-xs text-stone-300 tabular-nums">
-                    {variantLabel} · {timerLabel} ·{' '}
-                    <span className="font-mono text-amber-300">{searchSeconds}s</span>
-                  </p>
-                </div>
-
-                {/* Rating Bracket Gauge */}
-                <div className="text-left space-y-2 pt-1">
-                  <div className="flex items-center justify-between text-[11px]">
-                    <span className="text-stone-300 font-semibold">{stage.label}</span>
-                    <span className="font-mono text-amber-200 font-bold tabular-nums">
-                      {isOpenBracket ? 'Any Rating' : `${activeMin} – ${activeMax} PTS`}
-                    </span>
-                  </div>
-                  <div className="relative h-2.5 w-full rounded-full bg-stone-950 border border-stone-800 overflow-hidden">
-                    <div
-                      className="h-full rounded-full bg-gradient-to-r from-amber-700 via-amber-400 to-amber-700 transition-all duration-500 mx-auto"
-                      style={{ width: `${bandPercent}%` }}
-                    />
-                    <div
-                      className="absolute top-0 bottom-0 w-0.5 bg-white/90 left-1/2 -translate-x-1/2"
-                      aria-hidden="true"
-                    />
-                  </div>
-                  <div className="flex items-center justify-between text-[10px] text-stone-400 tabular-nums">
-                    <span>{isOpenBracket ? '100' : activeMin}</span>
-                    <span className="text-amber-300 font-semibold">
-                      You: {userRating.toLocaleString()} PTS
-                    </span>
-                    <span>{isOpenBracket ? '3000+' : activeMax}</span>
-                  </div>
-                </div>
-
-                {/* Live Queue Radar + Estimated Stakes */}
-                <div className="border-t border-amber-500/20 pt-3 space-y-1.5 text-xs">
-                  <div className="flex items-center justify-between text-stone-300 tabular-nums">
-                    <span>Players in queue</span>
-                    <strong className="text-amber-200">
-                      {queueActivity === null
-                        ? 'Scanning...'
-                        : queueActivity.sameQueue > 0
-                          ? `${queueActivity.sameQueue} waiting (${queueActivity.closestDiff !== null ? `±${queueActivity.closestDiff} pts` : ''})`
-                          : 'Waiting for challenger'}
-                    </strong>
-                  </div>
-                  {queueActivity && queueActivity.otherQueues > 0 && (
-                    <div className="flex items-center justify-between text-[11px] text-stone-400 tabular-nums">
-                      <span>Other modes active</span>
-                      <span>{queueActivity.otherQueues} queued</span>
+                return (
+                  <div className="space-y-4 text-center py-2.5" role="status" aria-live="polite">
+                    {/* Multi-ring Radar Battle Crest */}
+                    <div className="relative w-20 h-20 mx-auto flex items-center justify-center">
+                      <div
+                        className="absolute inset-0 rounded-full border-2 border-dashed border-amber-400/50 radar-orbit"
+                        aria-hidden="true"
+                      />
+                      <div
+                        className="absolute inset-1.5 rounded-full border border-amber-400/40 animate-ping"
+                        aria-hidden="true"
+                      />
+                      <div className="w-14 h-14 rounded-full bg-stone-950 border-2 border-amber-400 flex items-center justify-center text-amber-300 shadow-[0_0_24px_rgba(245,158,11,0.3)]">
+                        <Swords className="w-7 h-7" />
+                      </div>
                     </div>
-                  )}
-                  <div className="flex items-center justify-between text-[11px] text-stone-400 tabular-nums">
-                    <span>Estimated stakes</span>
-                    <span>
-                      <strong className="text-emerald-400">+{stakes.winDelta}</strong> /{' '}
-                      <strong className="text-stone-300">{stakes.drawDelta}</strong> /{' '}
-                      <strong className="text-rose-400">{stakes.lossDelta}</strong>
-                    </span>
-                  </div>
-                </div>
 
-                <div className="flex flex-col gap-2 pt-1">
-                  {onBroadenSearch && !isOpenBracket && searchSeconds >= 5 && (
-                    <button
-                      type="button"
-                      onClick={onBroadenSearch}
-                      className="btn-primary-gold w-full rounded-lg py-2 text-xs font-bold cursor-pointer"
-                    >
-                      Match Any Rating Now
-                    </button>
-                  )}
-                  {onPlayBotFallback && searchSeconds >= 15 && (
-                    <button
-                      type="button"
-                      onClick={onPlayBotFallback}
-                      className="btn-secondary-iron w-full rounded-lg py-2 text-xs font-bold text-amber-200 border-amber-500/40 cursor-pointer"
-                    >
-                      Play Rating-Matched Bot Now
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={onCancelQuickMatch}
-                    className="btn-secondary-iron w-full rounded-lg py-2 text-xs font-semibold cursor-pointer"
-                  >
-                    Cancel Search
-                  </button>
-                </div>
-              </div>
+                    <div className="space-y-1.5">
+                      <div className="inline-flex items-center justify-center gap-2 text-amber-300">
+                        <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                        <span className="text-[11px] font-bold uppercase tracking-[0.18em]">
+                          Matchmaking Active
+                        </span>
+                      </div>
+                      <h3 className="font-display text-lg font-bold text-amber-100 tracking-wide">
+                        Finding Battle
+                      </h3>
+                      <p className="text-xs text-stone-300 tabular-nums">
+                        {variantLabel} · {timerLabel} ·{' '}
+                        <span className="font-mono font-bold text-amber-300">{formattedElapsed}</span>
+                      </p>
+                    </div>
+
+                    {/* Sweeping Live Scanner Bar */}
+                    <div className="space-y-1.5">
+                      <div className="relative h-1.5 w-full rounded-full bg-stone-950 border border-amber-500/25 overflow-hidden">
+                        <div className="radar-sweep h-full w-1/3 rounded-full bg-gradient-to-r from-transparent via-amber-400 to-transparent" />
+                      </div>
+                      <p className="text-[11px] text-amber-200/90 font-medium">{activeStatusLine}</p>
+                    </div>
+
+                    {/* Expanding Bracket Stages + Gauge */}
+                    <div className="text-left space-y-2 pt-0.5">
+                      <div className="grid grid-cols-5 gap-1">
+                        {stages.map((st, idx) => {
+                          const isCurrent = idx === currentStageIdx;
+                          const isPassed = idx < currentStageIdx;
+                          return (
+                            <div
+                              key={st.key}
+                              className={`rounded py-1 text-center text-[10px] font-mono tabular-nums border transition-colors ${
+                                isCurrent
+                                  ? 'bg-amber-500/25 border-amber-400 text-amber-100 font-bold'
+                                  : isPassed
+                                    ? 'bg-stone-900/90 border-amber-500/35 text-amber-300/80'
+                                    : 'bg-stone-950/70 border-stone-800 text-stone-500'
+                              }`}
+                            >
+                              {st.label}
+                            </div>
+                          );
+                        })}
+                      </div>
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="text-stone-300 font-semibold">{stage.label}</span>
+                        <span className="font-mono text-amber-200 font-bold tabular-nums">
+                          {isOpenBracket ? 'Any Rating' : `${activeMin} – ${activeMax} PTS`}
+                        </span>
+                      </div>
+                      <div className="relative h-2 w-full rounded-full bg-stone-950 border border-stone-800 overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-gradient-to-r from-amber-700 via-amber-400 to-amber-700 transition-all duration-500 mx-auto"
+                          style={{ width: `${bandPercent}%` }}
+                        />
+                        <div
+                          className="absolute top-0 bottom-0 w-0.5 bg-white/90 left-1/2 -translate-x-1/2"
+                          aria-hidden="true"
+                        />
+                      </div>
+                      <div className="flex items-center justify-between text-[10px] text-stone-400 tabular-nums">
+                        <span>You: {userRating.toLocaleString()} PTS</span>
+                        <span>
+                          {secsUntilExpand !== null
+                            ? `Broadens in ${secsUntilExpand}s`
+                            : 'Full rating pool active'}
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* Live Queue Radar + Estimated Stakes */}
+                    <div className="border-t border-amber-500/20 pt-3 space-y-1.5 text-xs">
+                      <div className="flex items-center justify-between text-stone-300 tabular-nums">
+                        <span className="inline-flex items-center gap-1.5">
+                          <Radio className="w-3.5 h-3.5 text-amber-400 animate-pulse shrink-0" />
+                          <span>Queue radar</span>
+                        </span>
+                        <strong className="text-amber-200">
+                          {queueActivity === null
+                            ? 'Scanning queue...'
+                            : queueActivity.sameQueue > 0
+                              ? `${queueActivity.sameQueue} waiting (${queueActivity.closestDiff !== null ? `±${queueActivity.closestDiff} pts` : ''})`
+                              : 'Waiting for challenger...'}
+                        </strong>
+                      </div>
+                      {queueActivity && queueActivity.otherQueues > 0 && (
+                        <div className="flex items-center justify-between text-[11px] text-stone-400 tabular-nums">
+                          <span>Other modes active</span>
+                          <span>{queueActivity.otherQueues} queued</span>
+                        </div>
+                      )}
+                      <div className="flex items-center justify-between text-[11px] text-stone-400 tabular-nums">
+                        <span>Estimated stakes</span>
+                        <span>
+                          <strong className="text-emerald-400">+{stakes.winDelta}</strong> /{' '}
+                          <strong className="text-stone-300">{stakes.drawDelta}</strong> /{' '}
+                          <strong className="text-rose-400">{stakes.lossDelta}</strong>
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-col gap-2 pt-1">
+                      {onBroadenSearch && !isOpenBracket && searchSeconds >= 5 && (
+                        <button
+                          type="button"
+                          onClick={onBroadenSearch}
+                          className="btn-primary-gold w-full rounded-lg py-2 text-xs font-bold cursor-pointer"
+                        >
+                          Match Any Rating Now
+                        </button>
+                      )}
+                      {onPlayBotFallback && searchSeconds >= 15 && (
+                        <button
+                          type="button"
+                          onClick={onPlayBotFallback}
+                          className="btn-secondary-iron w-full rounded-lg py-2 text-xs font-bold text-amber-200 border-amber-500/40 cursor-pointer"
+                        >
+                          Play Rating-Matched Bot Now
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={onCancelQuickMatch}
+                        className="btn-secondary-iron w-full rounded-lg py-2 text-xs font-semibold cursor-pointer"
+                      >
+                        Cancel Search
+                      </button>
+                    </div>
+                  </div>
+                );
+              })()
             ) : (
               <div className="space-y-3.5">
                 {!isSignedIn ? (
@@ -567,9 +656,10 @@ export function MultiplayerModal({
                       <button
                         type="submit"
                         disabled={busy}
-                        className="btn-secondary-iron rounded-lg px-3.5 py-2 text-xs font-semibold shrink-0 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                        className="btn-secondary-iron rounded-lg px-3.5 py-2 text-xs font-semibold shrink-0 cursor-pointer disabled:opacity-50 whitespace-nowrap inline-flex items-center gap-1.5"
                       >
-                        {busy ? 'Saving...' : 'Save'}
+                        {busy && activeAction === 'username' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                        {busy && activeAction === 'username' ? 'Saving...' : 'Save'}
                       </button>
                     )}
                   </form>
@@ -648,10 +738,19 @@ export function MultiplayerModal({
                     type="button"
                     disabled={!isSignedIn || busy}
                     onClick={onQuickMatch}
-                    className="btn-primary-gold w-full rounded-lg py-3 text-sm font-bold tracking-wide uppercase inline-flex items-center justify-center gap-2 cursor-pointer shadow-lg disabled:opacity-45 whitespace-nowrap"
+                    className="btn-primary-gold w-full rounded-lg py-3 text-sm font-bold tracking-wide uppercase inline-flex items-center justify-center gap-2 cursor-pointer shadow-lg disabled:opacity-60 whitespace-nowrap"
                   >
-                    <Swords className="w-4 h-4 shrink-0" />
-                    Find Battle ({userRating.toLocaleString()} PTS)
+                    {busy && activeAction === 'queue' ? (
+                      <>
+                        <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                        Entering Queue...
+                      </>
+                    ) : (
+                      <>
+                        <Swords className="w-4 h-4 shrink-0" />
+                        Find Battle ({userRating.toLocaleString()} PTS)
+                      </>
+                    )}
                   </button>
                   <p className="text-[10px] text-center text-stone-400 tabular-nums">
                     Starts at ±100 PTS and expands automatically · Equal match stakes +{stakes.winDelta} / {stakes.lossDelta}
@@ -662,9 +761,10 @@ export function MultiplayerModal({
                       type="button"
                       disabled={!isSignedIn || busy}
                       onClick={onCreateRoom}
-                      className="btn-secondary-iron rounded-lg py-2 text-xs font-semibold cursor-pointer disabled:opacity-45 whitespace-nowrap"
+                      className="btn-secondary-iron rounded-lg py-2 text-xs font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-45 whitespace-nowrap"
                     >
-                      {busy ? 'Creating...' : 'Create Private Room'}
+                      {busy && activeAction === 'create' && <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />}
+                      {busy && activeAction === 'create' ? 'Creating...' : 'Create Private Room'}
                     </button>
                     {onOpenProfile && (
                       <button
@@ -707,9 +807,10 @@ export function MultiplayerModal({
                     <button
                       type="submit"
                       disabled={!isSignedIn || busy || joinCode.length !== 6}
-                      className="btn-secondary-iron rounded-lg px-4 py-2 text-sm font-semibold cursor-pointer disabled:opacity-40 whitespace-nowrap"
+                      className="btn-secondary-iron rounded-lg px-4 py-2 text-sm font-semibold inline-flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-40 whitespace-nowrap"
                     >
-                      Join
+                      {busy && activeAction === 'join' && <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />}
+                      {busy && activeAction === 'join' ? 'Joining...' : 'Join'}
                     </button>
                   </form>
                 </div>
