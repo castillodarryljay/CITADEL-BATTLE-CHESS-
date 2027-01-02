@@ -124,7 +124,7 @@ export async function ensureUserProfileExists(fallbackName?: string): Promise<vo
       },
       {
         maxAttempts: 2,
-        onRetry: async (_n, _m, kind) => reconnectFirestoreNetwork(kind === 'auth', true),
+        onRetry: async (_n, _m, kind) => reconnectFirestoreNetwork(kind === 'auth'),
       },
     );
   } catch {
@@ -225,7 +225,7 @@ export async function verifyAndSaveUsername(rawUsername: string): Promise<string
         }),
       {
         maxAttempts: 3,
-        onRetry: async (_n, _m, kind) => reconnectFirestoreNetwork(kind === 'auth', true),
+        onRetry: async (_n, _m, kind) => reconnectFirestoreNetwork(kind === 'auth'),
       },
     );
 
@@ -420,7 +420,7 @@ export async function updateUserRatingOnMatchEnd(
         }),
       {
         maxAttempts: 3,
-        onRetry: async (_n, _m, kind) => reconnectFirestoreNetwork(kind === 'auth', true),
+        onRetry: async (_n, _m, kind) => reconnectFirestoreNetwork(kind === 'auth'),
       },
     );
 

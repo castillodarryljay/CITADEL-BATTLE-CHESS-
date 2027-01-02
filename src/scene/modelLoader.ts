@@ -65,6 +65,14 @@ export class ModelLibrary {
   private contactShadowGeo = new THREE.CircleGeometry(0.46, 20);
   private contactShadowMat: THREE.MeshBasicMaterial | null = null;
   private instanceCounter = 1;
+  private preloadPromise: Promise<void> | null = null;
+  private progressListeners = new Set<(info: LoadProgressInfo) => void>();
+  private lastProgress: LoadProgressInfo = {
+    loaded: 0,
+    total: 0,
+    percent: 0,
+    currentLabel: 'Model',
+  };
 
   private getOrCreateContactShadowMat(): THREE.MeshBasicMaterial {
     if (!this.contactShadowMat) {
@@ -89,9 +97,40 @@ export class ModelLibrary {
   }
 
   async preloadAll(onProgress?: (info: LoadProgressInfo) => void): Promise<void> {
-    THREE.Cache.enabled = true;
+    // ModelLibrary.cache already retains parsed GLTF scenes; keeping global THREE.Cache disabled
+    // prevents ImageBitmapLoader from caching revoked blob: texture URLs or raw ArrayBuffers.
+    THREE.Cache.enabled = false;
     const urls = getUniqueModelUrls();
     const total = urls.length;
+
+    if (urls.every((u) => this.cache.has(u))) {
+      const doneInfo: LoadProgressInfo = {
+        loaded: total,
+        total,
+        percent: 100,
+        currentLabel: urls[urls.length - 1]?.split('/').pop()?.replace('.glb', '') ?? 'Model',
+      };
+      this.lastProgress = doneInfo;
+      onProgress?.(doneInfo);
+      return;
+    }
+
+    if (onProgress) {
+      this.progressListeners.add(onProgress);
+      if (this.preloadPromise && this.lastProgress.total > 0) {
+        onProgress(this.lastProgress);
+      }
+    }
+
+    if (this.preloadPromise) {
+      try {
+        await this.preloadPromise;
+      } finally {
+        if (onProgress) this.progressListeners.delete(onProgress);
+      }
+      return;
+    }
+
     const progressByUrl = new Map<string, number>();
     let completed = 0;
 
@@ -101,22 +140,18 @@ export class ModelLibrary {
         sum += progressByUrl.get(u) ?? 0;
       });
       const label = currentUrl.split('/').pop()?.replace('.glb', '') ?? 'Model';
-      onProgress?.({
+      const info: LoadProgressInfo = {
         loaded: completed,
         total,
         percent: Math.round((sum / total) * 100),
         currentLabel: label,
-      });
+      };
+      this.lastProgress = info;
+      this.progressListeners.forEach((cb) => cb(info));
     };
 
-    const loadOne = (url: string): Promise<void> => {
-      if (this.cache.has(url)) {
-        progressByUrl.set(url, 1);
-        completed++;
-        report(url);
-        return Promise.resolve();
-      }
-      return new Promise<void>((resolve, reject) => {
+    const loadAttempt = (url: string): Promise<void> =>
+      new Promise<void>((resolve, reject) => {
         this.loader.load(
           url,
           (gltf) => {
@@ -156,16 +191,41 @@ export class ModelLibrary {
           },
         );
       });
+
+    const loadOne = async (url: string): Promise<void> => {
+      if (this.cache.has(url)) {
+        progressByUrl.set(url, 1);
+        completed++;
+        report(url);
+        return;
+      }
+      try {
+        await loadAttempt(url);
+      } catch (firstErr) {
+        if (typeof navigator !== 'undefined' && !navigator.onLine) {
+          throw firstErr;
+        }
+        progressByUrl.set(url, 0);
+        await new Promise((r) => setTimeout(r, 250));
+        await loadAttempt(url);
+      }
     };
 
     const queue = [...urls];
-    const workers = Array.from({ length: 3 }, async () => {
+    const workers = Array.from({ length: 2 }, async () => {
       while (queue.length > 0) {
         const next = queue.shift();
         if (next) await loadOne(next);
       }
     });
-    await Promise.all(workers);
+
+    this.preloadPromise = Promise.all(workers).then(() => undefined);
+    try {
+      await this.preloadPromise;
+    } finally {
+      this.preloadPromise = null;
+      if (onProgress) this.progressListeners.delete(onProgress);
+    }
   }
 
   private findClipForRole(entry: CachedModelEntry, role: AnimationRole): THREE.AnimationClip | null {

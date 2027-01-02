@@ -200,7 +200,7 @@ export async function createPrivatePvpRoom(
         },
         {
           maxAttempts: 3,
-          onRetry: async (_n, _m, kind) => reconnectFirestoreNetwork(kind === 'auth', true),
+          onRetry: async (_n, _m, kind) => reconnectFirestoreNetwork(kind === 'auth'),
         },
       );
       if (!created) continue;
@@ -275,7 +275,7 @@ export async function joinPrivatePvpRoom(
       },
       {
         maxAttempts: 3,
-        onRetry: async (_n, _m, kind) => reconnectFirestoreNetwork(kind === 'auth', true),
+        onRetry: async (_n, _m, kind) => reconnectFirestoreNetwork(kind === 'auth'),
       },
     );
     try {
@@ -355,7 +355,7 @@ export async function enterMatchmakingQueue(
       },
       {
         maxAttempts: 3,
-        onRetry: async (_n, _m, kind) => reconnectFirestoreNetwork(kind === 'auth', true),
+        onRetry: async (_n, _m, kind) => reconnectFirestoreNetwork(kind === 'auth'),
       },
     );
   } catch (error) {
@@ -431,13 +431,12 @@ export async function scanAndClaimQueueMatch(params: {
   const q = query(queueCol, where('status', '==', 'searching'), limit(30));
 
   let docs;
-  const reqStart = Date.now();
   try {
     docs = await runWithRetry(
       () => getDocsFromServer(q),
       {
         maxAttempts: 2,
-        onRetry: async (_n, _m, kind) => reconnectFirestoreNetwork(kind === 'auth', true),
+        onRetry: async (_n, _m, kind) => reconnectFirestoreNetwork(kind === 'auth'),
       },
     );
   } catch (error) {
@@ -485,7 +484,7 @@ export async function scanAndClaimQueueMatch(params: {
     }
   }
 
-  // Anchor server time directly to our own Firestore server ticket so skewed phone clocks stay accurate
+  // Anchor matchmaking age evaluation directly to our own Firestore server ticket without distorting global RTT clock calibration
   const localSinceEnteredMs = params.localEnteredAtMs ? Math.max(0, reqEnd - params.localEnteredAtMs) : undefined;
   const nowMs = resolveMatchmakingServerNowMs({
     estimatedServerNowMs: getEstimatedServerNowMs(),
@@ -493,9 +492,6 @@ export async function scanAndClaimQueueMatch(params: {
     myTicketUpdatedAtMs: myCand?.updatedAtMs,
     localSinceEnteredMs,
   });
-  if (myCand && typeof localSinceEnteredMs === 'number') {
-    recordServerClockSample(nowMs, reqStart, reqEnd);
-  }
 
   const queueActivity = countQueueActivity(candidates, {
     myUid: user.uid,
@@ -662,14 +658,16 @@ export function subscribeToPvpSession(
   let movesUnsub: Unsubscribe | null = null;
   let presenceUnsub: Unsubscribe | null = null;
   let subcollectionsStarted = false;
+  let disposed = false;
 
   const startSubcollections = () => {
-    if (subcollectionsStarted) return;
+    if (subcollectionsStarted || disposed) return;
     subcollectionsStarted = true;
 
     movesUnsub = onSnapshot(
       movesQuery,
       (snap) => {
+        if (disposed) return;
         callbacks.onMoves(snap.docs.map((d) => d.data() as PvpMoveDoc));
       },
       (err) => {
@@ -680,6 +678,7 @@ export function subscribeToPvpSession(
     presenceUnsub = onSnapshot(
       presenceCol,
       (snap) => {
+        if (disposed) return;
         const seenMap: Record<string, number> = {};
         for (const d of snap.docs) {
           const p = d.data() as PvpPresenceDoc;
@@ -698,6 +697,7 @@ export function subscribeToPvpSession(
   const roomUnsub = onSnapshot(
     roomRef,
     (snap) => {
+      if (disposed) return;
       if (!snap.exists()) {
         callbacks.onRoomRemoved();
         return;
@@ -709,6 +709,7 @@ export function subscribeToPvpSession(
       }
     },
     (error) => {
+      if (disposed) return;
       try {
         handleFirestoreError(error, OperationType.GET, `pvpRooms/${roomCode}`);
       } catch (wrapped) {
@@ -718,6 +719,7 @@ export function subscribeToPvpSession(
   );
 
   return () => {
+    disposed = true;
     roomUnsub();
     movesUnsub?.();
     presenceUnsub?.();
@@ -768,6 +770,10 @@ export async function submitPvpMove(
 
       if (fresh.turn !== role.myColor || fresh.moveCount !== expectedMoveCount) {
         throw new Error('STALE_TURN:Board updated — please wait for your turn.');
+      }
+
+      if (fresh.moveCount >= 1000) {
+        throw new Error('MATCH_ENDED:Maximum move limit reached.');
       }
 
       const nextMoveNumber = fresh.moveCount + 1;
@@ -867,7 +873,7 @@ export async function submitPvpMove(
       maxAttempts: 4,
       onRetry: async (attempt, max, kind) => {
         onRetry?.(attempt, max);
-        await reconnectFirestoreNetwork(kind === 'auth', true);
+        await reconnectFirestoreNetwork(kind === 'auth');
       },
     });
   } catch (error) {
@@ -880,10 +886,10 @@ export async function submitPvpMove(
       throw error;
     }
 
-    // One transparent auth-refresh + transport recovery pass if permission-denied occurred on stale mobile token
+    // One transparent auth-refresh recovery pass if permission-denied occurred on stale mobile token
     if (classifyOnlineError(error).kind === 'permission') {
       try {
-        await reconnectFirestoreNetwork(true, true);
+        await reconnectFirestoreNetwork(true);
         result = await runMoveTx();
       } catch (recoveryErr) {
         if (
@@ -939,15 +945,27 @@ export async function sendPvpPresence(roomCode: string, color: PieceColor): Prom
   }
 }
 
-export async function offerPvpDraw(roomCode: string, myColor: PieceColor): Promise<void> {
-  requireVerifiedUser();
+export async function offerPvpDraw(roomCode: string): Promise<void> {
+  const user = requireVerifiedUser();
   const ref = doc(db, 'pvpRooms', roomCode);
   try {
     await runWithRetry(
-      () => updateDoc(ref, { drawOfferFrom: myColor, updatedAt: serverTimestamp() }),
+      () =>
+        runTransaction(db, async (tx) => {
+          const snap = await tx.get(ref);
+          if (!snap.exists()) return;
+          const fresh = snap.data() as PvpRoomDoc;
+          if (fresh.status !== 'active' || fresh.drawOfferFrom !== '') return;
+          const role = resolvePvpRole(fresh, user.uid);
+          if (!role.isParticipant) return;
+          tx.update(ref, {
+            drawOfferFrom: role.myColor,
+            updatedAt: serverTimestamp(),
+          });
+        }),
       {
         maxAttempts: 3,
-        onRetry: async (_n, _m, kind) => reconnectFirestoreNetwork(kind === 'auth', true),
+        onRetry: async (_n, _m, kind) => reconnectFirestoreNetwork(kind === 'auth'),
       },
     );
   } catch (error) {
@@ -956,26 +974,43 @@ export async function offerPvpDraw(roomCode: string, myColor: PieceColor): Promi
 }
 
 export async function respondPvpDraw(roomCode: string, accept: boolean): Promise<void> {
-  requireVerifiedUser();
+  const user = requireVerifiedUser();
   const ref = doc(db, 'pvpRooms', roomCode);
   try {
     await runWithRetry(
       () =>
-        accept
-          ? updateDoc(ref, {
-              drawOfferFrom: '',
-              status: 'ended',
-              winner: 'draw',
-              endReason: 'agreement',
-              updatedAt: serverTimestamp(),
-            })
-          : updateDoc(ref, {
-              drawOfferFrom: '',
-              updatedAt: serverTimestamp(),
-            }),
+        runTransaction(db, async (tx) => {
+          const snap = await tx.get(ref);
+          if (!snap.exists()) return;
+          const fresh = snap.data() as PvpRoomDoc;
+          const role = resolvePvpRole(fresh, user.uid);
+          if (
+            !role.isParticipant ||
+            fresh.status !== 'active' ||
+            fresh.drawOfferFrom === '' ||
+            fresh.drawOfferFrom === role.myColor
+          ) {
+            return;
+          }
+          tx.update(
+            ref,
+            accept
+              ? {
+                  drawOfferFrom: '',
+                  status: 'ended',
+                  winner: 'draw',
+                  endReason: 'agreement',
+                  updatedAt: serverTimestamp(),
+                }
+              : {
+                  drawOfferFrom: '',
+                  updatedAt: serverTimestamp(),
+                },
+          );
+        }),
       {
         maxAttempts: 3,
-        onRetry: async (_n, _m, kind) => reconnectFirestoreNetwork(kind === 'auth', true),
+        onRetry: async (_n, _m, kind) => reconnectFirestoreNetwork(kind === 'auth'),
       },
     );
   } catch (error) {
@@ -983,48 +1018,58 @@ export async function respondPvpDraw(roomCode: string, accept: boolean): Promise
   }
 }
 
-export async function resignPvpMatch(roomCode: string, myColor: PieceColor): Promise<void> {
-  requireVerifiedUser();
+export async function resignPvpMatch(roomCode: string): Promise<void> {
+  const user = requireVerifiedUser();
   const ref = doc(db, 'pvpRooms', roomCode);
-  const winner: PieceColor = myColor === 'w' ? 'b' : 'w';
   try {
     await runWithRetry(
       () =>
-        updateDoc(ref, {
-          status: 'ended',
-          winner,
-          endReason: 'resign',
-          drawOfferFrom: '',
-          updatedAt: serverTimestamp(),
+        runTransaction(db, async (tx) => {
+          const snap = await tx.get(ref);
+          if (!snap.exists()) return;
+          const fresh = snap.data() as PvpRoomDoc;
+          if (fresh.status !== 'active') return;
+          const role = resolvePvpRole(fresh, user.uid);
+          if (!role.isParticipant) return;
+          const winner: PieceColor = role.myColor === 'w' ? 'b' : 'w';
+          tx.update(ref, {
+            status: 'ended',
+            winner,
+            endReason: 'resign',
+            drawOfferFrom: '',
+            updatedAt: serverTimestamp(),
+          });
         }),
       {
         maxAttempts: 3,
-        onRetry: async (_n, _m, kind) => reconnectFirestoreNetwork(kind === 'auth', true),
+        onRetry: async (_n, _m, kind) => reconnectFirestoreNetwork(kind === 'auth'),
       },
     );
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, `pvpRooms/${roomCode}`);
   }
+}
+
+async function ensurePresenceClockCalibration(roomCode: string, uid: string): Promise<boolean> {
+  if (hasServerClockCalibration()) return true;
+  try {
+    const pRef = doc(db, 'pvpRooms', roomCode, 'presence', uid);
+    const tStart = Date.now();
+    const pSnap = await getDocFromServer(pRef);
+    const tEnd = Date.now();
+    const seenAt = pSnap.data()?.seenAt;
+    if (seenAt) {
+      recordServerClockSample(timestampToMs(seenAt), tStart, tEnd);
+    }
+  } catch {
+    // Non-fatal calibration skip
+  }
+  return hasServerClockCalibration();
 }
 
 export async function claimPvpTimeout(roomCode: string): Promise<void> {
   const user = requireVerifiedUser();
-  if (!hasServerClockCalibration()) {
-    // Calibrate server time on the player's own presence doc before evaluating timeout
-    try {
-      const pRef = doc(db, 'pvpRooms', roomCode, 'presence', user.uid);
-      const tStart = Date.now();
-      const pSnap = await getDocFromServer(pRef);
-      const tEnd = Date.now();
-      const seenAt = pSnap.data()?.seenAt;
-      if (seenAt) {
-        recordServerClockSample(timestampToMs(seenAt), tStart, tEnd);
-      }
-    } catch {
-      // Non-fatal calibration skip
-    }
-  }
-  if (!hasServerClockCalibration()) {
+  if (!(await ensurePresenceClockCalibration(roomCode, user.uid))) {
     return;
   }
 
@@ -1037,11 +1082,13 @@ export async function claimPvpTimeout(roomCode: string): Promise<void> {
           if (!snap.exists()) return;
           const fresh = snap.data() as PvpRoomDoc;
           if (fresh.status !== 'active' || fresh.timeControlSeconds <= 0) return;
+          const role = resolvePvpRole(fresh, user.uid);
+          if (!role.isParticipant) return;
 
           const elapsedMs = Math.max(0, getEstimatedServerNowMs() - timestampToMs(fresh.lastTurnAt));
           const activeClock = fresh.turn === 'w' ? fresh.whiteClockMs : fresh.blackClockMs;
-          // Require full clock expiry (+500ms buffer) so server rule (activeClock - 3000) never rejects due to RTT jitter
-          if (activeClock - elapsedMs > -500) return;
+          // Require full clock expiry (+1000ms buffer) so server rule (activeClock - 3000) never rejects due to RTT jitter
+          if (activeClock - elapsedMs > -1000) return;
 
           const winner: PieceColor = fresh.turn === 'w' ? 'b' : 'w';
           tx.update(ref, {
@@ -1055,7 +1102,7 @@ export async function claimPvpTimeout(roomCode: string): Promise<void> {
         }),
       {
         maxAttempts: 3,
-        onRetry: async (_n, _m, kind) => reconnectFirestoreNetwork(kind === 'auth', true),
+        onRetry: async (_n, _m, kind) => reconnectFirestoreNetwork(kind === 'auth'),
       },
     );
   } catch (error) {
@@ -1063,27 +1110,50 @@ export async function claimPvpTimeout(roomCode: string): Promise<void> {
   }
 }
 
-export async function claimPvpDisconnect(roomCode: string, myColor: PieceColor): Promise<void> {
-  requireVerifiedUser();
+export async function claimPvpDisconnect(
+  roomCode: string,
+): Promise<{ claimed: boolean; reason?: 'not_active' | 'opponent_online' | 'uncalibrated'; seenAtMs?: number }> {
+  const user = requireVerifiedUser();
+  if (!(await ensurePresenceClockCalibration(roomCode, user.uid))) {
+    return { claimed: false, reason: 'uncalibrated' };
+  }
   const ref = doc(db, 'pvpRooms', roomCode);
   try {
-    await runWithRetry(
+    return await runWithRetry(
       () =>
         runTransaction(db, async (tx) => {
           const snap = await tx.get(ref);
-          if (!snap.exists()) return;
+          if (!snap.exists()) return { claimed: false, reason: 'not_active' as const };
           const fresh = snap.data() as PvpRoomDoc;
-          if (fresh.status !== 'active') return;
+          if (fresh.status !== 'active') return { claimed: false, reason: 'not_active' as const };
+          const role = resolvePvpRole(fresh, user.uid);
+          if (!role.isParticipant || !role.oppUid) {
+            return { claimed: false, reason: 'not_active' as const };
+          }
+
+          const oppPresenceRef = doc(db, 'pvpRooms', roomCode, 'presence', role.oppUid);
+          const oppPresenceSnap = await tx.get(oppPresenceRef);
+          const seenAtMs = oppPresenceSnap.exists()
+            ? timestampToMs(oppPresenceSnap.data()?.seenAt)
+            : timestampToMs(fresh.lastTurnAt);
+          const serverElapsedMs = getEstimatedServerNowMs() - seenAtMs;
+
+          // Match firestore.rules duration.value(45, 's') with +1s safety buffer to prevent permission-denied
+          if (serverElapsedMs < 46_000) {
+            return { claimed: false, reason: 'opponent_online' as const, seenAtMs };
+          }
+
           tx.update(ref, {
             status: 'ended',
-            winner: myColor,
+            winner: role.myColor,
             endReason: 'disconnect',
             updatedAt: serverTimestamp(),
           });
+          return { claimed: true };
         }),
       {
         maxAttempts: 3,
-        onRetry: async (_n, _m, kind) => reconnectFirestoreNetwork(kind === 'auth', true),
+        onRetry: async (_n, _m, kind) => reconnectFirestoreNetwork(kind === 'auth'),
       },
     );
   } catch (error) {
@@ -1111,7 +1181,7 @@ export async function sendPvpEmote(room: PvpRoomDoc, emoteId: string): Promise<v
         }),
       {
         maxAttempts: 2,
-        onRetry: async (_n, _m, kind) => reconnectFirestoreNetwork(kind === 'auth', true),
+        onRetry: async (_n, _m, kind) => reconnectFirestoreNetwork(kind === 'auth'),
       },
     );
   } catch {
@@ -1129,7 +1199,9 @@ export async function requestPvpRematch(roomCode: string): Promise<void> {
           const snap = await tx.get(ref);
           if (!snap.exists()) return;
           const fresh = snap.data() as PvpRoomDoc;
-          if (fresh.status !== 'ended' || !fresh.guestUid) return;
+          if (fresh.status !== 'ended' || !fresh.guestUid || fresh.matchSeq >= 1000) return;
+          const role = resolvePvpRole(fresh, user.uid);
+          if (!role.isParticipant) return;
 
           const votes = Array.isArray(fresh.rematchVotes) ? fresh.rematchVotes : [];
           if (votes.includes(user.uid)) return;
@@ -1176,7 +1248,7 @@ export async function requestPvpRematch(roomCode: string): Promise<void> {
         }),
       {
         maxAttempts: 3,
-        onRetry: async (_n, _m, kind) => reconnectFirestoreNetwork(kind === 'auth', true),
+        onRetry: async (_n, _m, kind) => reconnectFirestoreNetwork(kind === 'auth'),
       },
     );
   } catch (error) {

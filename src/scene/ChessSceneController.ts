@@ -21,7 +21,7 @@ import type {
 } from '../game/types';
 import { soundEngine } from './audio';
 import { BOARD_TOP_Y, createCourtyard, squareToWorld, type CourtyardResult } from './courtyard';
-import { ModelLibrary, type LoadProgressInfo, type PieceInstance } from './modelLoader';
+import { sharedModelLibrary, type LoadProgressInfo, type PieceInstance } from './modelLoader';
 import { updateMountAnimation } from './proceduralMount';
 import { createProceduralTextures, type ProceduralTextureSet } from './textures';
 import { BattleVFX } from './vfx';
@@ -102,7 +102,7 @@ export class ChessSceneController {
   private textures: ProceduralTextureSet;
   private courtyard: CourtyardResult;
   private vfx: BattleVFX;
-  private modelLib = new ModelLibrary();
+  private modelLib = sharedModelLibrary;
   private pieces = new Map<string, PieceInstance>(); // keyed by square
   private allPieces: PieceInstance[] = [];
   private lastBoardPieces: PieceOnSquare[] = [];

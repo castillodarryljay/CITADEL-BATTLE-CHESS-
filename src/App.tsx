@@ -333,6 +333,8 @@ export default function App() {
   const matchRevealPendingRef = useRef<boolean>(false);
   const processRoomSnapshotRef = useRef<(room: PvpRoomDoc, snapToState?: boolean) => void>(() => {});
   const roomReconnectTimerRef = useRef<number | null>(null);
+  const roomReconnectAttemptsRef = useRef(0);
+  const lastResumeSyncAtRef = useRef(0);
   const [onlineError, setOnlineError] = useState<string | null>(null);
   const [onlineRoom, setOnlineRoom] = useState<PvpRoomDoc | null>(null);
   const [oppPresenceMap, setOppPresenceMap] = useState<Record<string, number>>({});
@@ -684,11 +686,15 @@ export default function App() {
     }
   }, []);
 
-  // Auto-reconnect Firestore when hotspot/mobile data returns or tab resumes from background
+  // Sync active match when hotspot/mobile data returns or tab resumes from background (no disableNetwork churn!)
   useEffect(() => {
-    const handleResume = () => {
+    const handleResume = (forceSync = false) => {
       if (typeof navigator !== 'undefined' && !navigator.onLine) return;
-      void reconnectFirestoreNetwork(false, true).then(async () => {
+      const now = Date.now();
+      if (!forceSync && now - lastResumeSyncAtRef.current < 1500) return;
+      lastResumeSyncAtRef.current = now;
+
+      void reconnectFirestoreNetwork(false).then(async () => {
         const code = activeRoomCodeRef.current;
         if (!code || !auth.currentUser) return;
         const [fresh, moves] = await Promise.all([
@@ -705,20 +711,21 @@ export default function App() {
         }
       });
     };
+    const onOnline = () => handleResume(true);
     const onVisibility = () => {
-      if (document.visibilityState === 'visible') handleResume();
+      if (document.visibilityState === 'visible') handleResume(false);
     };
-    window.addEventListener('online', handleResume);
+    window.addEventListener('online', onOnline);
     document.addEventListener('visibilitychange', onVisibility);
     return () => {
-      window.removeEventListener('online', handleResume);
+      window.removeEventListener('online', onOnline);
       document.removeEventListener('visibilitychange', onVisibility);
     };
   }, []);
 
   // Detach active Firestore PvP session & matchmaking ticket
   const detachRoom = useCallback(
-    (deleteIfWaiting = false) => {
+    (deleteIfWaiting = false, resetReconnectCount = true) => {
       const curr = stateRef.current.onlineRoom;
       roomUnsubRef.current?.();
       roomUnsubRef.current = null;
@@ -727,6 +734,9 @@ export default function App() {
       if (roomReconnectTimerRef.current) {
         window.clearTimeout(roomReconnectTimerRef.current);
         roomReconnectTimerRef.current = null;
+      }
+      if (resetReconnectCount) {
+        roomReconnectAttemptsRef.current = 0;
       }
       clearTimeout(matchRevealTimerRef.current ?? undefined);
       matchRevealTimerRef.current = null;
@@ -1071,11 +1081,12 @@ export default function App() {
 
   // Subscribe to a Firestore PvP session (/pvpRooms + /moves + /presence)
   const attachToRoom = useCallback(
-    (roomCode: string) => {
-      detachRoom(false);
+    (roomCode: string, isRetry = false) => {
+      detachRoom(false, !isRetry);
       activeRoomCodeRef.current = roomCode;
       roomUnsubRef.current = subscribeToPvpSession(roomCode, {
         onRoom: (room) => {
+          roomReconnectAttemptsRef.current = 0;
           processRoomSnapshotRef.current(room, false);
         },
         onRoomRemoved: () => {
@@ -1085,7 +1096,7 @@ export default function App() {
             setOnlineError('Match room was closed or no longer available.');
           }
           setOnlineRoom(null);
-          detachRoom(false);
+          detachRoom(false, true);
         },
         onMoves: (moves) => {
           onlineMovesRef.current = moves;
@@ -1122,23 +1133,27 @@ export default function App() {
         onError: (err) => {
           const info = classifyOnlineError(err);
           setOnlineError(info.userMessage);
-          if (
+          const canRetryStream =
             (info.kind === 'retryable' || info.kind === 'offline' || info.kind === 'auth') &&
-            activeRoomCodeRef.current === roomCode
-          ) {
+            activeRoomCodeRef.current === roomCode &&
+            roomReconnectAttemptsRef.current < 5;
+          if (canRetryStream) {
+            const attempt = ++roomReconnectAttemptsRef.current;
+            const delayMs = Math.min(15_000, 2000 * Math.pow(2, attempt - 1));
             setOnlineReconnecting(true);
             flashNotice('Network signal dropped — reconnecting...');
             if (roomReconnectTimerRef.current) window.clearTimeout(roomReconnectTimerRef.current);
             roomReconnectTimerRef.current = window.setTimeout(() => {
               if (activeRoomCodeRef.current === roomCode) {
-                void reconnectFirestoreNetwork(info.kind === 'auth', true).finally(() => {
+                void reconnectFirestoreNetwork(info.kind === 'auth').finally(() => {
                   if (activeRoomCodeRef.current === roomCode) {
-                    attachToRoom(roomCode);
+                    attachToRoom(roomCode, true);
                   }
                 });
               }
-            }, 2200);
+            }, delayMs);
           } else {
+            setOnlineReconnecting(false);
             flashNotice(info.userMessage);
           }
         },
@@ -1640,7 +1655,7 @@ export default function App() {
           info.kind === 'room_closed'
         ) {
           if (info.kind === 'permission') {
-            void reconnectFirestoreNetwork(true, false);
+            void reconnectFirestoreNetwork(true);
           }
           void resyncRoomFromServer(room.roomCode);
         }
@@ -2161,7 +2176,6 @@ export default function App() {
     }
     if (mode === 'online' && onlineRoom?.status === 'active' && !outcome) {
       const roomSnapshot = onlineRoom;
-      const colorSnapshot = myOnlineColor;
       setConfirmState({
         title: 'Leave Online Match?',
         message: 'This ranked online battle is still in progress. Leaving now will forfeit the match to your opponent.',
@@ -2171,7 +2185,7 @@ export default function App() {
         tone: 'danger',
         onConfirm: () => {
           setConfirmState(null);
-          void resignPvpMatch(roomSnapshot.roomCode, colorSnapshot).catch(() => {}).finally(() => {
+          void resignPvpMatch(roomSnapshot.roomCode).catch(() => {}).finally(() => {
             handleReturnToTitle();
           });
         },
@@ -2688,9 +2702,15 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() =>
-                          void claimPvpDisconnect(onlineRoom.roomCode, myOnlineColor).catch((err) =>
-                            flashNotice(classifyOnlineError(err).userMessage),
-                          )
+                          void claimPvpDisconnect(onlineRoom.roomCode)
+                            .then((res) => {
+                              if (!res.claimed && res.reason === 'opponent_online') {
+                                lastOppPresenceLocalAtRef.current = Date.now();
+                                setOppOfflineSeconds(0);
+                                flashNotice('Opponent is still connected — continuing match.');
+                              }
+                            })
+                            .catch((err) => flashNotice(classifyOnlineError(err).userMessage))
                         }
                         className="btn-primary-gold rounded px-2 py-0.5 text-[10px] font-bold cursor-pointer"
                       >
@@ -3029,7 +3049,7 @@ export default function App() {
                         type="button"
                         disabled={Boolean(outcome) || onlineRoom.drawOfferFrom !== ''}
                         onClick={() =>
-                          void offerPvpDraw(onlineRoom.roomCode, myOnlineColor)
+                          void offerPvpDraw(onlineRoom.roomCode)
                             .then(() => flashNotice('Draw offer sent.'))
                             .catch((err) => flashNotice(classifyOnlineError(err).userMessage))
                         }
@@ -3043,7 +3063,6 @@ export default function App() {
                         disabled={Boolean(outcome)}
                         onClick={() => {
                           const roomSnapshot = onlineRoom;
-                          const colorSnapshot = myOnlineColor;
                           setConfirmState({
                             title: 'Resign This Match?',
                             message: 'Are you sure you want to resign? Your opponent will be awarded the victory.',
@@ -3053,7 +3072,7 @@ export default function App() {
                             tone: 'danger',
                             onConfirm: () => {
                               setConfirmState(null);
-                              void resignPvpMatch(roomSnapshot.roomCode, colorSnapshot).catch((err) =>
+                              void resignPvpMatch(roomSnapshot.roomCode).catch((err) =>
                                 flashNotice(classifyOnlineError(err).userMessage),
                               );
                             },

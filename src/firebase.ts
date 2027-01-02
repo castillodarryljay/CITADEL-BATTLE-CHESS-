@@ -1,7 +1,6 @@
 import { initializeApp } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
 import {
-  disableNetwork,
   doc,
   enableNetwork,
   getDocFromServer,
@@ -25,25 +24,27 @@ googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 let activeReconnectPromise: Promise<void> | null = null;
 
+/**
+ * Safely refreshes Firebase auth credentials (and ensures Firestore network is enabled)
+ * WITHOUT calling disableNetwork(db), which tears down active long-polling Watch targets
+ * and triggers Firestore SDK internal assertion failures (ca9/b815).
+ */
 export async function reconnectFirestoreNetwork(
   refreshAuth = false,
-  resetTransport = false,
 ): Promise<void> {
-  if (activeReconnectPromise) {
-    await activeReconnectPromise;
-  } else {
+  if (!activeReconnectPromise) {
     activeReconnectPromise = (async () => {
-      if (resetTransport) {
-        try {
-          await disableNetwork(db);
-        } catch {
-          // Ignore if already disabled or offline
-        }
-      }
       try {
         await enableNetwork(db);
       } catch {
         // Ignore if already enabled or offline
+      }
+      if (refreshAuth && auth.currentUser) {
+        try {
+          await auth.currentUser.getIdToken(true);
+        } catch {
+          // Ignore transient token refresh failures
+        }
       }
     })();
     try {
@@ -51,12 +52,14 @@ export async function reconnectFirestoreNetwork(
     } finally {
       activeReconnectPromise = null;
     }
-  }
-  if (refreshAuth && auth.currentUser) {
-    try {
-      await auth.currentUser.getIdToken(true);
-    } catch {
-      // Ignore transient token refresh failures
+  } else {
+    await activeReconnectPromise;
+    if (refreshAuth && auth.currentUser) {
+      try {
+        await auth.currentUser.getIdToken(true);
+      } catch {
+        // Ignore transient token refresh failures
+      }
     }
   }
 }
