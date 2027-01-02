@@ -35,3 +35,14 @@ test('serverClock ignores stalled >8s samples once calibrated', () => {
   recordServerClockSample(1_500_000, 1_000_000, 1_015_000);
   assert.equal(getServerClockOffsetMs(), prevOffset);
 });
+
+test('serverClock accepts up to 15s RTT on initial mobile hotspot calibration', () => {
+  resetServerClockOffset();
+  const serverTime = 2_000_000_000;
+  const localStart = serverTime + 45_000;
+  const localEnd = localStart + 12_000; // 12s mobile handshake
+
+  recordServerClockSample(serverTime, localStart, localEnd);
+  assert.equal(hasServerClockCalibration(), true);
+  assert.equal(getServerClockOffsetMs(), -51_000);
+});

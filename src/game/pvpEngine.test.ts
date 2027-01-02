@@ -6,6 +6,7 @@ import {
   applyPvpMove,
   buildPvpMatchKey,
   computeLiveDisplayClocks,
+  computeOpponentOfflineSeconds,
   computeUpdatedPvpClocks,
   generatePvpRoomCode,
   getInitialStateStrForVariant,
@@ -310,4 +311,54 @@ test('resolvePvpRole, buildPvpMatchKey, and reconstructMovesFromLogs behave dete
   assert.equal(rebuilt.length, 2);
   assert.equal(rebuilt[0].san, 'd4');
   assert.equal(rebuilt[1].san, 'e5');
+});
+
+test('computeOpponentOfflineSeconds avoids false disconnects during thinking, clock skew, and initial join', () => {
+  // Within 30s initial grace period -> never reports offline even if no presence arrived yet
+  assert.equal(
+    computeOpponentOfflineSeconds({
+      hasOpponent: true,
+      roomActive: true,
+      localNowMs: 1_025_000,
+      roomActiveLocalAtMs: 1_000_000,
+      oppPresenceLocalAtMs: 0,
+      oppPresenceServerMs: null,
+      lastTurnAtMs: 900_000,
+      serverNowMs: 1_025_000,
+      hasClockCalibration: false,
+    }),
+    0,
+  );
+
+  // Active opponent whose heartbeat arrived locally 8s ago stays 8s even with 60s clock skew
+  assert.equal(
+    computeOpponentOfflineSeconds({
+      hasOpponent: true,
+      roomActive: true,
+      localNowMs: 1_060_000,
+      roomActiveLocalAtMs: 1_000_000,
+      oppPresenceLocalAtMs: 1_052_000,
+      oppPresenceServerMs: 992_000,
+      lastTurnAtMs: 992_000,
+      serverNowMs: 1_060_000,
+      hasClockCalibration: false,
+    }),
+    8,
+  );
+
+  // Genuinely offline opponent with no heartbeat for 48s triggers forfeit eligibility (>=45s)
+  assert.equal(
+    computeOpponentOfflineSeconds({
+      hasOpponent: true,
+      roomActive: true,
+      localNowMs: 1_080_000,
+      roomActiveLocalAtMs: 1_000_000,
+      oppPresenceLocalAtMs: 1_032_000,
+      oppPresenceServerMs: 1_032_000,
+      lastTurnAtMs: 1_010_000,
+      serverNowMs: 1_080_000,
+      hasClockCalibration: true,
+    }),
+    48,
+  );
 });

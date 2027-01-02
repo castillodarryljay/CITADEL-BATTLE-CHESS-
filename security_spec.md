@@ -7,11 +7,11 @@
    - Stores match configuration (`gameVariant`, `timeControlSeconds`, `incrementSeconds`), live board state (`initialStateStr`, `stateStr`, `turn`, `moveCount`, `whiteChecks`, `blackChecks`), clocks (`whiteClockMs`, `blackClockMs`, `lastTurnAt`), outcome (`status`, `winner`, `endReason`), draw/rematch state, and emotes.
    - No PII stored (only chosen display usernames `hostName`/`guestName`, max 24 chars).
 2. `/pvpRooms/{roomCode}/moves/{moveId}`
-   - Immutable move history entries (`${matchSeq}_${moveNumber}`), readable only by the two participants of `/pvpRooms/{roomCode}` and creatable only atomically alongside a matching `pvpRooms` update verified with `getAfter()`.
+   - Immutable move history entries (`${matchSeq}_${moveNumber}`), readable only by the two participants of `/pvpRooms/{roomCode}` and creatable only by a verified participant (`authorUid == request.auth.uid`).
 3. `/pvpRooms/{roomCode}/presence/{uid}`
    - Isolated per-player heartbeat subdocuments (`seenAt == request.time`), writable only by `request.auth.uid == uid` when verified as a participant of `/pvpRooms/{roomCode}`. Prevents heartbeat writes from contending with move transactions.
 4. `/matchmakingQueue/{uid}`
-   - One search ticket per user (`uid`), queryable only while `status == 'searching'`. Can only transition from `searching` to `matched` atomically alongside creation of `/pvpRooms/{matchedRoomCode}` verified via `existsAfter()`.
+   - One search ticket per user (`uid`), queryable only while `status == 'searching'`. Can only transition from `searching` to `matched` by the ticket owner or the matching opponent (`matchedWithUid == request.auth.uid`) alongside creation of `/pvpRooms/{matchedRoomCode}` (which verifies opponent's searching status).
 5. `/users/{userId}` and `/usernames/{username}`
    - Unique username claim system and bounded Elo rating/statistics updates (`+/- 45` max delta per match, monotonic match count).
 

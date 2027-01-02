@@ -228,7 +228,8 @@ export async function joinPrivatePvpRoom(
   const ref = doc(db, 'pvpRooms', roomCode);
 
   try {
-    return await runWithRetry(
+    const tStart = Date.now();
+    const room = await runWithRetry(
       async () => {
         return await runTransaction(db, async (tx) => {
           const snap = await tx.get(ref);
@@ -278,6 +279,17 @@ export async function joinPrivatePvpRoom(
         onRetry: async (_n, _m, kind) => reconnectFirestoreNetwork(kind === 'auth', true),
       },
     );
+    if (!hasServerClockCalibration()) {
+      try {
+        const freshSnap = await getDocFromServer(ref);
+        const tEnd = Date.now();
+        const ts = freshSnap.data()?.updatedAt;
+        if (ts) recordServerClockSample(timestampToMs(ts), tStart, tEnd);
+      } catch {
+        // Non-fatal clock sample miss
+      }
+    }
+    return room;
   } catch (error) {
     if (
       error instanceof Error &&
@@ -412,6 +424,7 @@ export async function scanAndClaimQueueMatch(params: {
   userRating: number;
   maxRatingDiff: number;
   forceBroadened?: boolean;
+  localEnteredAtMs?: number;
 }): Promise<{
   matchedRoomCode: string | null;
   queueActivity: QueueActivitySummary;
@@ -421,6 +434,7 @@ export async function scanAndClaimQueueMatch(params: {
   const q = query(queueCol, where('status', '==', 'searching'), limit(30));
 
   let docs;
+  const reqStart = Date.now();
   try {
     docs = await runWithRetry(
       () => getDocsFromServer(q),
@@ -432,6 +446,7 @@ export async function scanAndClaimQueueMatch(params: {
   } catch (error) {
     handleFirestoreError(error, OperationType.LIST, 'matchmakingQueue');
   }
+  const reqEnd = Date.now();
 
   const candidates: QueueTicketCandidate[] = docs.docs.map((d) => {
     const data = d.data() as MatchmakingTicketDoc;
@@ -442,7 +457,16 @@ export async function scanAndClaimQueueMatch(params: {
     };
   });
 
-  const nowMs = getEstimatedServerNowMs();
+  const myCand = candidates.find((c) => c.ticket.uid === user.uid);
+  // If local clock hasn't been calibrated yet, anchor estimated server time from our own server ticket
+  let nowMs = getEstimatedServerNowMs();
+  if (!hasServerClockCalibration() && myCand && params.localEnteredAtMs) {
+    const approxElapsed = Math.max(0, reqEnd - params.localEnteredAtMs);
+    const anchoredNow = myCand.createdAtMs + approxElapsed;
+    recordServerClockSample(anchoredNow, reqStart, reqEnd);
+    nowMs = anchoredNow;
+  }
+
   const queueActivity = countQueueActivity(candidates, {
     myUid: user.uid,
     myRating: params.userRating,
@@ -464,7 +488,6 @@ export async function scanAndClaimQueueMatch(params: {
     return { matchedRoomCode: null, queueActivity };
   }
 
-  const myCand = candidates.find((c) => c.ticket.uid === user.uid);
   const oppCand = candidates.find((c) => c.ticket.uid === best.ticket.uid);
   if (
     !params.forceBroadened &&
@@ -489,15 +512,17 @@ export async function scanAndClaimQueueMatch(params: {
           tx.get(roomRef),
         ]);
         if (roomSnap.exists()) return 'COLLISION';
-        if (!mySnap.exists() || !oppSnap.exists()) return null;
+        if (!mySnap.exists()) return null;
 
         const myData = mySnap.data() as MatchmakingTicketDoc;
-        const oppData = oppSnap.data() as MatchmakingTicketDoc;
 
-        // If another player already matched us, follow that match
+        // If another player already matched us (even after deleting their own ticket), follow that match
         if (myData.status === 'matched' && ROOM_CODE_REGEX.test(myData.matchedRoomCode)) {
           return myData.matchedRoomCode;
         }
+        if (!oppSnap.exists()) return null;
+
+        const oppData = oppSnap.data() as MatchmakingTicketDoc;
         if (myData.status !== 'searching' || oppData.status !== 'searching') {
           return null;
         }
@@ -536,12 +561,8 @@ export async function scanAndClaimQueueMatch(params: {
           updatedAt: serverTimestamp(),
         });
 
-        tx.update(myTicketRef, {
-          status: 'matched',
-          matchedRoomCode: roomCode,
-          matchedWithUid: oppData.uid,
-          updatedAt: serverTimestamp(),
-        });
+        // Remove our own queue ticket atomically now that we hold roomCode directly
+        tx.delete(myTicketRef);
 
         return roomCode;
       });
@@ -551,8 +572,13 @@ export async function scanAndClaimQueueMatch(params: {
         return { matchedRoomCode: claimedRoomCode, queueActivity };
       }
       break;
-    } catch {
-      // Transient contention resolved on next scan tick or listener push
+    } catch (err) {
+      const classified = classifyOnlineError(err);
+      console.warn('Matchmaking claim failed:', classified.kind, classified.rawMessage);
+      if (classified.kind === 'permission' || classified.kind === 'auth') {
+        handleFirestoreError(err, OperationType.WRITE, `matchmakingQueue/${best.ticket.uid}`);
+      }
+      // Transient contention / network drop resolved on next scan tick or listener push
       break;
     }
   }
@@ -616,8 +642,8 @@ export function subscribeToPvpSession(
       (snap) => {
         callbacks.onMoves(snap.docs.map((d) => d.data() as PvpMoveDoc));
       },
-      () => {
-        // Non-fatal; room snapshot still drives authoritative board
+      (err) => {
+        console.warn('PvP moves stream notice:', err);
       },
     );
 
@@ -633,8 +659,8 @@ export function subscribeToPvpSession(
         }
         callbacks.onPresence(seenMap);
       },
-      () => {
-        // Non-fatal presence stream failure
+      (err) => {
+        console.warn('PvP presence stream notice:', err);
       },
     );
   };
@@ -681,8 +707,10 @@ export async function submitPvpMove(
 ): Promise<SubmitPvpMoveResult> {
   const user = requireVerifiedUser();
   const roomRef = doc(db, 'pvpRooms', roomCode);
+  let pendingLogWrite: { docId: string; payload: Omit<PvpMoveDoc, 'createdAt'> } | null = null;
 
   const runMoveTx = async (): Promise<SubmitPvpMoveResult> => {
+    pendingLogWrite = null;
     return await runTransaction(db, async (tx) => {
       const snap = await tx.get(roomRef);
       if (!snap.exists()) {
@@ -774,36 +802,38 @@ export async function submitPvpMove(
         lastTurnAt: serverTimestamp(),
       });
 
-      const moveDocRef = doc(db, 'pvpRooms', roomCode, 'moves', `${fresh.matchSeq}_${nextMoveNumber}`);
-      tx.set(moveDocRef, {
-        roomCode,
-        matchSeq: fresh.matchSeq,
-        moveNumber: nextMoveNumber,
-        authorUid: user.uid,
-        color: role.myColor,
-        from: safeFrom,
-        to: safeTo,
-        piece: safePiece,
-        san: safeSan,
-        flags: safeFlags,
-        captured: safeCaptured,
-        capturedSquare: safeCapturedSq,
-        promotion: safePromotion,
-        stateStrAfter: moveRes.nextStateStr,
-        turnAfter: moveRes.nextTurn,
-        whiteChecks: moveRes.whiteChecks,
-        blackChecks: moveRes.blackChecks,
-        whiteClockMs: clocks.whiteClockMs,
-        blackClockMs: clocks.blackClockMs,
-        createdAt: serverTimestamp(),
-      });
+      pendingLogWrite = {
+        docId: `${fresh.matchSeq}_${nextMoveNumber}`,
+        payload: {
+          roomCode,
+          matchSeq: fresh.matchSeq,
+          moveNumber: nextMoveNumber,
+          authorUid: user.uid,
+          color: role.myColor,
+          from: safeFrom,
+          to: safeTo,
+          piece: safePiece,
+          san: safeSan,
+          flags: safeFlags,
+          captured: safeCaptured,
+          capturedSquare: safeCapturedSq,
+          promotion: safePromotion,
+          stateStrAfter: moveRes.nextStateStr,
+          turnAfter: moveRes.nextTurn,
+          whiteChecks: moveRes.whiteChecks,
+          blackChecks: moveRes.blackChecks,
+          whiteClockMs: clocks.whiteClockMs,
+          blackClockMs: clocks.blackClockMs,
+        },
+      };
 
       return { status: 'committed' as const, moveCount: nextMoveNumber };
     });
   };
 
+  let result: SubmitPvpMoveResult;
   try {
-    return await runWithRetry(runMoveTx, {
+    result = await runWithRetry(runMoveTx, {
       maxAttempts: 4,
       onRetry: async (attempt, max, kind) => {
         onRetry?.(attempt, max);
@@ -824,7 +854,7 @@ export async function submitPvpMove(
     if (classifyOnlineError(error).kind === 'permission') {
       try {
         await reconnectFirestoreNetwork(true, true);
-        return await runMoveTx();
+        result = await runMoveTx();
       } catch (recoveryErr) {
         if (
           recoveryErr instanceof Error &&
@@ -834,12 +864,26 @@ export async function submitPvpMove(
         ) {
           throw recoveryErr;
         }
-        error = recoveryErr;
+        handleFirestoreError(recoveryErr, OperationType.UPDATE, `pvpRooms/${roomCode}`);
       }
+    } else {
+      handleFirestoreError(error, OperationType.UPDATE, `pvpRooms/${roomCode}`);
     }
-
-    handleFirestoreError(error, OperationType.UPDATE, `pvpRooms/${roomCode}`);
   }
+
+  // Persist optional replay log asynchronously after the room move commits cleanly
+  if (result.status === 'committed' && pendingLogWrite) {
+    const log = pendingLogWrite as { docId: string; payload: Omit<PvpMoveDoc, 'createdAt'> };
+    const moveDocRef = doc(db, 'pvpRooms', roomCode, 'moves', log.docId);
+    void setDoc(moveDocRef, {
+      ...log.payload,
+      createdAt: serverTimestamp(),
+    }).catch((err) => {
+      console.warn('Move history log write skipped:', err);
+    });
+  }
+
+  return result;
 }
 
 export async function sendPvpPresence(roomCode: string, color: PieceColor): Promise<void> {
@@ -860,8 +904,8 @@ export async function sendPvpPresence(roomCode: string, color: PieceColor): Prom
       const ts = snap.data()?.seenAt;
       if (ts) recordServerClockSample(timestampToMs(ts), tStart, tEnd);
     }
-  } catch {
-    // Non-fatal heartbeat miss
+  } catch (err) {
+    console.warn('PvP presence ping failed:', err);
   }
 }
 

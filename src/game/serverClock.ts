@@ -30,8 +30,10 @@ export function recordServerClockSample(
     return;
   }
   const rtt = Math.max(0, localEndMs - localStartMs);
-  // Ignore samples from severely stalled requests (> 8s) so transient spikes don't skew clocks
-  if (rtt > 8000) return;
+  // Ignore samples from severely stalled requests once calibrated (> 8s),
+  // but allow up to 15s on initial mobile hotspot calibration
+  const maxRtt = hasCalibratedOffset ? 8000 : 15000;
+  if (rtt > maxRtt) return;
 
   const midpointLocal = localStartMs + rtt / 2;
   const sampleOffset = serverTimestampMs - midpointLocal;

@@ -399,9 +399,7 @@ service cloud.firestore {
         allow create: if isSignedIn()
           && isValidPvpMoveDoc(incoming(), roomCode, moveId)
           && incoming().authorUid == request.auth.uid
-          && isRoomParticipantByParent(roomCode)
-          && getAfter(/databases/$(database)/documents/pvpRooms/$(roomCode)).data.moveCount == incoming().moveNumber
-          && getAfter(/databases/$(database)/documents/pvpRooms/$(roomCode)).data.matchSeq == incoming().matchSeq;
+          && isRoomParticipantByParent(roomCode);
 
         allow update, delete: if false;
       }
@@ -506,26 +504,26 @@ service cloud.firestore {
 
       allow update: if isSignedIn()
         && isValidQueueDoc(incoming(), uid)
+        && existing().status == 'searching'
         && incoming().uid == existing().uid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Player refreshing/updating their own search ticket or heartbeat
+          // Player refreshing/updating their own search ticket heartbeat (never overwrites matched)
           (request.auth.uid == uid
             && incoming().status == 'searching'
             && incoming().matchedRoomCode == ''
             && incoming().matchedWithUid == '')
           ||
-          // Another player claiming this searching ticket while creating the pvpRoom in the same transaction
-          (request.auth.uid != uid
-            && existing().status == 'searching'
-            && incoming().status == 'matched'
-            && incoming().matchedWithUid == request.auth.uid
+          // Player or opponent marking a searching ticket as matched to a room
+          (incoming().status == 'matched'
             && incoming().matchedRoomCode.matches('^[A-Z0-9]{6}$')
+            && incoming().matchedWithUid != uid
+            && incoming().matchedWithUid.size() > 0
+            && (request.auth.uid == uid || incoming().matchedWithUid == request.auth.uid)
             && incoming().diff(existing()).affectedKeys().hasOnly([
               'status', 'matchedRoomCode', 'matchedWithUid', 'updatedAt'
-            ])
-            && existsAfter(/databases/$(database)/documents/pvpRooms/$(incoming().matchedRoomCode)))
+            ]))
         );
 
       allow delete: if isSignedIn() && request.auth.uid == uid;

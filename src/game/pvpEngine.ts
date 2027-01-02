@@ -314,3 +314,47 @@ export function parsePvpRoomOutcome(room: PvpRoomDoc): GameOutcome | null {
 export function buildPvpMatchKey(room: PvpRoomDoc): string {
   return `${room.roomCode}_${room.matchSeq}`;
 }
+
+export interface OpponentOfflineInput {
+  hasOpponent: boolean;
+  roomActive: boolean;
+  localNowMs: number;
+  roomActiveLocalAtMs: number;
+  oppPresenceLocalAtMs: number;
+  oppPresenceServerMs: number | null;
+  lastTurnAtMs: number;
+  serverNowMs: number;
+  hasClockCalibration: boolean;
+  graceMs?: number;
+}
+
+export function computeOpponentOfflineSeconds(input: OpponentOfflineInput): number {
+  if (!input.hasOpponent || !input.roomActive) return 0;
+  const graceMs = input.graceMs ?? 30_000;
+  const localSinceActiveMs =
+    input.roomActiveLocalAtMs > 0 ? Math.max(0, input.localNowMs - input.roomActiveLocalAtMs) : 0;
+
+  if (localSinceActiveMs < graceMs) {
+    return 0;
+  }
+
+  if (input.oppPresenceLocalAtMs > 0) {
+    const localSinceSeenSec = Math.floor(
+      Math.max(0, input.localNowMs - input.oppPresenceLocalAtMs) / 1000,
+    );
+    if (input.hasClockCalibration && input.oppPresenceServerMs !== null) {
+      const serverSinceSeenSec = Math.floor(
+        Math.max(0, input.serverNowMs - input.oppPresenceServerMs) / 1000,
+      );
+      return Math.min(localSinceSeenSec, serverSinceSeenSec);
+    }
+    return localSinceSeenSec;
+  }
+
+  const localSec = Math.floor(localSinceActiveMs / 1000);
+  if (input.hasClockCalibration && input.lastTurnAtMs > 0) {
+    const serverTurnSec = Math.floor(Math.max(0, input.serverNowMs - input.lastTurnAtMs) / 1000);
+    return Math.min(localSec, serverTurnSec);
+  }
+  return localSec;
+}

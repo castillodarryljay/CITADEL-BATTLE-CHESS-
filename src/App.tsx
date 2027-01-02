@@ -69,6 +69,7 @@ import {
   verifyAndSaveUsername,
 } from './game/firebaseRoomService';
 import {
+  computeOpponentOfflineSeconds,
   getInitialStateStrForVariant,
   parsePvpRoomOutcome,
   reconstructMovesFromLogs,
@@ -98,7 +99,7 @@ import {
   timestampToMs,
 } from './game/pvpService';
 import { classifyOnlineError } from './game/networkRetry';
-import { getEstimatedServerNowMs } from './game/serverClock';
+import { getEstimatedServerNowMs, hasServerClockCalibration } from './game/serverClock';
 import {
   getMatchmakingStage,
   type QueueActivitySummary,
@@ -315,6 +316,10 @@ export default function App() {
   const matchPollBusyRef = useRef(false);
   const lastSearchScanRef = useRef(0);
   const lastHeartbeatRef = useRef(0);
+  const queueEnteredLocalAtRef = useRef(0);
+  const roomActiveLocalAtRef = useRef(0);
+  const lastOppPresenceSeenServerRef = useRef(0);
+  const lastOppPresenceLocalAtRef = useRef(0);
   const moveInFlightRef = useRef(false);
   const [moveSubmitting, setMoveSubmitting] = useState(false);
   const [onlineReconnecting, setOnlineReconnecting] = useState(false);
@@ -578,12 +583,22 @@ export default function App() {
     }
 
     const updateTick = () => {
-      const serverNowMs = getEstimatedServerNowMs();
+      const localNowMs = Date.now();
+      const serverNowMs = getEstimatedServerNowMs(localNowMs);
       const myUid = authUser?.uid ?? '';
       const oppUid = myUid ? (onlineRoom.whiteUid === myUid ? onlineRoom.blackUid : onlineRoom.whiteUid) : '';
       const oppSeenMs = oppUid ? oppPresenceMapRef.current[oppUid] : undefined;
-      const oppLastMs = oppSeenMs ?? timestampToMs(onlineRoom.lastTurnAt);
-      const offlineSec = oppUid ? Math.max(0, Math.floor((serverNowMs - oppLastMs) / 1000)) : 0;
+      const offlineSec = computeOpponentOfflineSeconds({
+        hasOpponent: Boolean(oppUid),
+        roomActive: onlineRoom.status === 'active',
+        localNowMs,
+        roomActiveLocalAtMs: roomActiveLocalAtRef.current,
+        oppPresenceLocalAtMs: lastOppPresenceLocalAtRef.current,
+        oppPresenceServerMs: typeof oppSeenMs === 'number' ? oppSeenMs : null,
+        lastTurnAtMs: timestampToMs(onlineRoom.lastTurnAt),
+        serverNowMs,
+        hasClockCalibration: hasServerClockCalibration(),
+      });
       setOppOfflineSeconds(offlineSec);
 
       if (onlineRoom.timeControlSeconds <= 0) {
@@ -614,7 +629,7 @@ export default function App() {
     return () => clearInterval(id);
   }, [onlineRoom, authUser?.uid, oppPresenceMap]);
 
-  // Isolated presence heartbeat every 15s (lives in /pvpRooms/{roomCode}/presence/{uid}, never contends with moves)
+  // Isolated presence heartbeat every 10s (lives in /pvpRooms/{roomCode}/presence/{uid}, never contends with moves)
   useEffect(() => {
     if (!onlineRoom || onlineRoom.status !== 'active' || !authUser) return;
     const ping = () => {
@@ -622,7 +637,7 @@ export default function App() {
       void sendPvpPresence(onlineRoom.roomCode, myOnlineColor);
     };
     ping();
-    const id = window.setInterval(ping, 15000);
+    const id = window.setInterval(ping, 10000);
     return () => clearInterval(id);
   }, [onlineRoom?.roomCode, onlineRoom?.status, authUser, myOnlineColor]);
 
@@ -696,6 +711,9 @@ export default function App() {
       onlineMovesRef.current = [];
       oppPresenceMapRef.current = {};
       setOppPresenceMap({});
+      roomActiveLocalAtRef.current = 0;
+      lastOppPresenceSeenServerRef.current = 0;
+      lastOppPresenceLocalAtRef.current = 0;
       moveInFlightRef.current = false;
       setMoveSubmitting(false);
       setOnlineReconnecting(false);
@@ -756,6 +774,14 @@ export default function App() {
       const isFirstSync = lastProcessedMatchSeqRef.current === -1 || lastProcessedMoveCountRef.current === -1;
       const isRematchReset = !isFirstSync && room.matchSeq !== lastProcessedMatchSeqRef.current;
       const hasNewMove = !isFirstSync && !isRematchReset && room.moveCount > lastProcessedMoveCountRef.current;
+
+      if (room.status === 'active' && (isFirstSync || isRematchReset || roomActiveLocalAtRef.current === 0)) {
+        roomActiveLocalAtRef.current = Date.now();
+      }
+      if (isRematchReset) {
+        lastOppPresenceSeenServerRef.current = 0;
+        lastOppPresenceLocalAtRef.current = 0;
+      }
 
       setMode('online');
       setGameVariant(room.gameVariant);
@@ -911,6 +937,11 @@ export default function App() {
           ? (parsedDama.board[room.lastTo]?.color ?? (room.turn === 'w' ? 'b' : 'w'))
           : (room.turn === 'w' ? 'b' : 'w');
 
+        // A move from the opponent also proves live connection right now
+        if (moverColor !== myColor) {
+          lastOppPresenceLocalAtRef.current = Date.now();
+        }
+
         const movePayload: MoveEventPayload = {
           from: room.lastFrom,
           to: room.lastTo,
@@ -1022,7 +1053,11 @@ export default function App() {
           processRoomSnapshotRef.current(room, false);
         },
         onRoomRemoved: () => {
+          const neverLoaded = lastProcessedMatchSeqRef.current === -1;
           flashNotice('Room was closed.');
+          if (neverLoaded) {
+            setOnlineError('Match room was closed or no longer available.');
+          }
           setOnlineRoom(null);
           detachRoom(false);
         },
@@ -1047,6 +1082,20 @@ export default function App() {
         onPresence: (seenMap) => {
           oppPresenceMapRef.current = seenMap;
           setOppPresenceMap(seenMap);
+          const currRoom = stateRef.current.onlineRoom;
+          const myUid = stateRef.current.authUser?.uid ?? '';
+          if (currRoom && myUid) {
+            const oppUid = currRoom.whiteUid === myUid ? currRoom.blackUid : currRoom.whiteUid;
+            const oppSeenMs = oppUid ? seenMap[oppUid] : undefined;
+            if (typeof oppSeenMs === 'number' && oppSeenMs > lastOppPresenceSeenServerRef.current) {
+              const lastTurnMs = timestampToMs(currRoom.lastTurnAt);
+              const isFirstObserve = lastOppPresenceSeenServerRef.current === 0;
+              if (!isFirstObserve || Math.abs(oppSeenMs - lastTurnMs) <= 60_000 || oppSeenMs >= lastTurnMs - 5_000) {
+                lastOppPresenceSeenServerRef.current = oppSeenMs;
+                lastOppPresenceLocalAtRef.current = Date.now();
+              }
+            }
+          }
         },
         onError: (err) => {
           const info = classifyOnlineError(err);
@@ -1199,6 +1248,7 @@ export default function App() {
           userRating: userProfile.rating,
           maxRatingDiff: maxDiff,
           forceBroadened,
+          localEnteredAtMs: queueEnteredLocalAtRef.current,
         });
         setQueueActivity(res.queueActivity);
         if (res.matchedRoomCode && !activeRoomCodeRef.current) {
@@ -1207,8 +1257,15 @@ export default function App() {
           void leaveMatchmakingQueue();
           attachToRoom(res.matchedRoomCode);
         }
-      } catch {
-        // Retry cleanly on next tick
+      } catch (err) {
+        const info = classifyOnlineError(err);
+        if (info.kind === 'permission' || info.kind === 'auth') {
+          setOnlineError(info.userMessage);
+          setQuickMatchSearching(false);
+          stateRef.current.quickMatchSearching = false;
+        } else {
+          console.warn('Matchmaking scan retry:', info.kind, info.rawMessage);
+        }
       } finally {
         matchPollBusyRef.current = false;
       }
@@ -1232,6 +1289,7 @@ export default function App() {
     setSearchBroadened(false);
     setQueueActivity(null);
     setMatchedPreview(null);
+    queueEnteredLocalAtRef.current = Date.now();
     lastSearchScanRef.current = Date.now();
     lastHeartbeatRef.current = Date.now();
     try {
@@ -1300,7 +1358,9 @@ export default function App() {
         }
         if (now - lastHeartbeatRef.current >= 20000) {
           lastHeartbeatRef.current = now;
-          void heartbeatMatchmakingTicket();
+          if (!activeRoomCodeRef.current) {
+            void heartbeatMatchmakingTicket();
+          }
         }
         return next;
       });
@@ -2552,7 +2612,7 @@ export default function App() {
             </div>
 
             {/* Compact top-edge status badges & notices (keeps middle of board completely clear!) */}
-            {(inCheck || damaMustCapture || aiThinking || moveSubmitting || onlineReconnecting || notice || emoteToast || premove || (mode === 'online' && onlineRoom?.status === 'active' && oppOfflineSeconds >= 20)) && (
+            {(inCheck || damaMustCapture || aiThinking || moveSubmitting || onlineReconnecting || notice || emoteToast || premove || (mode === 'online' && onlineRoom?.status === 'active' && oppOfflineSeconds >= 30)) && (
               <div className="flex flex-wrap items-center justify-center gap-1.5 pointer-events-none">
                 {inCheck && !outcome && (
                   <div className="px-2.5 py-0.5 rounded-md bg-red-950/90 border border-red-400/60 font-display text-[11px] font-bold tracking-[0.16em] uppercase text-red-100">
@@ -2588,7 +2648,7 @@ export default function App() {
                     Premove: {premove.from} → {premove.to} · Click to cancel
                   </button>
                 )}
-                {mode === 'online' && onlineRoom?.status === 'active' && oppOfflineSeconds >= 20 && (
+                {mode === 'online' && onlineRoom?.status === 'active' && oppOfflineSeconds >= 30 && (
                   <div className="pointer-events-auto flex items-center gap-2 px-3 py-1 rounded-md bg-red-950/92 border border-red-400/60 text-[11px] text-red-100 font-semibold">
                     <span>
                       {oppOfflineSeconds >= 45
