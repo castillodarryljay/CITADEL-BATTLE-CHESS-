@@ -174,6 +174,39 @@ export function shouldInitiateQueueClaim(
   return myUid > oppUid;
 }
 
+export function resolveMatchmakingServerNowMs(params: {
+  estimatedServerNowMs: number;
+  myTicketCreatedAtMs?: number;
+  myTicketUpdatedAtMs?: number;
+  localSinceEnteredMs?: number;
+}): number {
+  const {
+    estimatedServerNowMs,
+    myTicketCreatedAtMs,
+    myTicketUpdatedAtMs,
+    localSinceEnteredMs,
+  } = params;
+
+  if (
+    typeof myTicketCreatedAtMs === 'number' &&
+    Number.isFinite(myTicketCreatedAtMs) &&
+    typeof localSinceEnteredMs === 'number' &&
+    Number.isFinite(localSinceEnteredMs)
+  ) {
+    const anchored = myTicketCreatedAtMs + Math.max(0, localSinceEnteredMs);
+    if (typeof myTicketUpdatedAtMs === 'number' && Number.isFinite(myTicketUpdatedAtMs)) {
+      return Math.max(anchored, myTicketUpdatedAtMs);
+    }
+    return anchored;
+  }
+
+  if (typeof myTicketUpdatedAtMs === 'number' && Number.isFinite(myTicketUpdatedAtMs)) {
+    return Math.max(estimatedServerNowMs, myTicketUpdatedAtMs);
+  }
+
+  return estimatedServerNowMs;
+}
+
 export function calculateMatchStakes(myRating: number, oppRating: number): MatchStakes {
   return {
     winDelta: calculateEloDelta(myRating, oppRating, 'win').delta,

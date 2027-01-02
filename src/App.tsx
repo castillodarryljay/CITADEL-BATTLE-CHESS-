@@ -317,6 +317,8 @@ export default function App() {
   const lastSearchScanRef = useRef(0);
   const lastHeartbeatRef = useRef(0);
   const queueEnteredLocalAtRef = useRef(0);
+  const searchSecondsRef = useRef(0);
+  const searchBroadenedRef = useRef(false);
   const roomActiveLocalAtRef = useRef(0);
   const lastOppPresenceSeenServerRef = useRef(0);
   const lastOppPresenceLocalAtRef = useRef(0);
@@ -779,8 +781,9 @@ export default function App() {
         roomActiveLocalAtRef.current = Date.now();
       }
       if (isRematchReset) {
-        lastOppPresenceSeenServerRef.current = 0;
-        lastOppPresenceLocalAtRef.current = 0;
+        const oppUid = role.oppUid;
+        lastOppPresenceSeenServerRef.current = oppUid ? (oppPresenceMapRef.current[oppUid] ?? 0) : 0;
+        lastOppPresenceLocalAtRef.current = Date.now();
       }
 
       setMode('online');
@@ -1088,12 +1091,8 @@ export default function App() {
             const oppUid = currRoom.whiteUid === myUid ? currRoom.blackUid : currRoom.whiteUid;
             const oppSeenMs = oppUid ? seenMap[oppUid] : undefined;
             if (typeof oppSeenMs === 'number' && oppSeenMs > lastOppPresenceSeenServerRef.current) {
-              const lastTurnMs = timestampToMs(currRoom.lastTurnAt);
-              const isFirstObserve = lastOppPresenceSeenServerRef.current === 0;
-              if (!isFirstObserve || Math.abs(oppSeenMs - lastTurnMs) <= 60_000 || oppSeenMs >= lastTurnMs - 5_000) {
-                lastOppPresenceSeenServerRef.current = oppSeenMs;
-                lastOppPresenceLocalAtRef.current = Date.now();
-              }
+              lastOppPresenceSeenServerRef.current = oppSeenMs;
+              lastOppPresenceLocalAtRef.current = Date.now();
             }
           }
         },
@@ -1284,6 +1283,8 @@ export default function App() {
     setOnlineBusy(true);
     setOnlineAction('queue');
     setOnlineError(null);
+    searchSecondsRef.current = 0;
+    searchBroadenedRef.current = false;
     setSearchSeconds(0);
     setSearchWindow(100);
     setSearchBroadened(false);
@@ -1326,6 +1327,7 @@ export default function App() {
   };
 
   const handleBroadenSearch = useCallback(() => {
+    searchBroadenedRef.current = true;
     setSearchBroadened(true);
     setSearchWindow(4000);
     lastSearchScanRef.current = Date.now();
@@ -1339,6 +1341,8 @@ export default function App() {
         window.clearInterval(searchTimerRef.current);
         searchTimerRef.current = null;
       }
+      searchSecondsRef.current = 0;
+      searchBroadenedRef.current = false;
       setSearchSeconds(0);
       setSearchWindow(100);
       setSearchBroadened(false);
@@ -1346,24 +1350,25 @@ export default function App() {
     }
 
     const interval = window.setInterval(() => {
-      setSearchSeconds((prev) => {
-        const next = prev + 1;
-        const stage = getMatchmakingStage(next, searchBroadened);
-        setSearchWindow(stage.maxDiff);
+      const next = searchSecondsRef.current + 1;
+      searchSecondsRef.current = next;
+      const isBroadened = searchBroadenedRef.current;
+      const stage = getMatchmakingStage(next, isBroadened);
 
-        const now = Date.now();
-        if (now - lastSearchScanRef.current >= 3000) {
-          lastSearchScanRef.current = now;
-          void runExpandingMatchScan(stage.maxDiff, searchBroadened || next >= 6);
+      setSearchSeconds(next);
+      setSearchWindow(stage.maxDiff);
+
+      const now = Date.now();
+      if (now - lastSearchScanRef.current >= 3000) {
+        lastSearchScanRef.current = now;
+        void runExpandingMatchScan(stage.maxDiff, isBroadened || next >= 6);
+      }
+      if (now - lastHeartbeatRef.current >= 20000) {
+        lastHeartbeatRef.current = now;
+        if (!activeRoomCodeRef.current) {
+          void heartbeatMatchmakingTicket();
         }
-        if (now - lastHeartbeatRef.current >= 20000) {
-          lastHeartbeatRef.current = now;
-          if (!activeRoomCodeRef.current) {
-            void heartbeatMatchmakingTicket();
-          }
-        }
-        return next;
-      });
+      }
     }, 1000);
     searchTimerRef.current = interval;
 
@@ -1371,7 +1376,7 @@ export default function App() {
       window.clearInterval(interval);
       searchTimerRef.current = null;
     };
-  }, [quickMatchSearching, runExpandingMatchScan, searchBroadened]);
+  }, [quickMatchSearching, runExpandingMatchScan]);
 
   // AI Web Worker initialization (for Chess variants)
   useEffect(() => {
@@ -1603,6 +1608,7 @@ export default function App() {
         }, 650);
       } catch (err) {
         const info = classifyOnlineError(err);
+        console.warn('Online move error:', info.kind, info.rawMessage);
         flashNotice(info.userMessage);
         if (
           info.kind === 'stale_turn' ||

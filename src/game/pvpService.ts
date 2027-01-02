@@ -19,6 +19,7 @@ import {
 import { auth, db, handleFirestoreError, OperationType, reconnectFirestoreNetwork } from '../firebase';
 import {
   countQueueActivity,
+  resolveMatchmakingServerNowMs,
   selectBestQueueMatch,
   shouldInitiateQueueClaim,
   type QueueActivitySummary,
@@ -458,13 +459,46 @@ export async function scanAndClaimQueueMatch(params: {
   });
 
   const myCand = candidates.find((c) => c.ticket.uid === user.uid);
-  // If local clock hasn't been calibrated yet, anchor estimated server time from our own server ticket
-  let nowMs = getEstimatedServerNowMs();
-  if (!hasServerClockCalibration() && myCand && params.localEnteredAtMs) {
-    const approxElapsed = Math.max(0, reqEnd - params.localEnteredAtMs);
-    const anchoredNow = myCand.createdAtMs + approxElapsed;
-    recordServerClockSample(anchoredNow, reqStart, reqEnd);
-    nowMs = anchoredNow;
+  // If our ticket is not in the 'searching' list, check directly if another player already matched us
+  if (!myCand) {
+    try {
+      const mySnap = await getDocFromServer(doc(db, 'matchmakingQueue', user.uid));
+      if (mySnap.exists()) {
+        const myData = mySnap.data() as MatchmakingTicketDoc;
+        if (myData.status === 'matched' && ROOM_CODE_REGEX.test(myData.matchedRoomCode)) {
+          const fallbackNow = resolveMatchmakingServerNowMs({
+            estimatedServerNowMs: getEstimatedServerNowMs(),
+            myTicketCreatedAtMs: timestampToMs(myData.createdAt),
+            myTicketUpdatedAtMs: timestampToMs(myData.updatedAt),
+            localSinceEnteredMs: params.localEnteredAtMs ? Math.max(0, reqEnd - params.localEnteredAtMs) : undefined,
+          });
+          return {
+            matchedRoomCode: myData.matchedRoomCode,
+            queueActivity: countQueueActivity(candidates, {
+              myUid: user.uid,
+              myRating: params.userRating,
+              gameVariant: params.gameVariant,
+              timeControlSeconds: params.timeControlSeconds,
+              nowMs: fallbackNow,
+            }),
+          };
+        }
+      }
+    } catch {
+      // Non-fatal; continue queue evaluation
+    }
+  }
+
+  // Anchor server time directly to our own Firestore server ticket so skewed phone clocks stay accurate
+  const localSinceEnteredMs = params.localEnteredAtMs ? Math.max(0, reqEnd - params.localEnteredAtMs) : undefined;
+  const nowMs = resolveMatchmakingServerNowMs({
+    estimatedServerNowMs: getEstimatedServerNowMs(),
+    myTicketCreatedAtMs: myCand?.createdAtMs,
+    myTicketUpdatedAtMs: myCand?.updatedAtMs,
+    localSinceEnteredMs,
+  });
+  if (myCand && typeof localSinceEnteredMs === 'number') {
+    recordServerClockSample(nowMs, reqStart, reqEnd);
   }
 
   const queueActivity = countQueueActivity(candidates, {

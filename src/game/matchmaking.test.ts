@@ -4,6 +4,7 @@ import {
   calculateMatchStakes,
   countQueueActivity,
   getMatchmakingStage,
+  resolveMatchmakingServerNowMs,
   selectBestQueueMatch,
   shouldInitiateQueueClaim,
   type QueueTicketCandidate,
@@ -181,4 +182,31 @@ test('calculateMatchStakes reflects Elo fairness', () => {
   const underdog = calculateMatchStakes(1100, 1300);
   assert.ok(underdog.winDelta > even.winDelta);
   assert.ok(Math.abs(underdog.lossDelta) < Math.abs(even.lossDelta));
+});
+
+test('resolveMatchmakingServerNowMs eliminates phone clock skew using own server ticket timestamps', () => {
+  const realServerT0 = 5_000_000;
+  // Device clock is 10 minutes ahead in estimatedServerNowMs, yet elapsed localSinceEnteredMs is 12s
+  const resolved = resolveMatchmakingServerNowMs({
+    estimatedServerNowMs: realServerT0 + 600_000,
+    myTicketCreatedAtMs: realServerT0,
+    myTicketUpdatedAtMs: realServerT0,
+    localSinceEnteredMs: 12_000,
+  });
+  assert.equal(resolved, realServerT0 + 12_000);
+
+  // If ticket heartbeat updatedAt is newer than createdAt + elapsed, clamps up cleanly
+  const clamped = resolveMatchmakingServerNowMs({
+    estimatedServerNowMs: realServerT0 - 90_000,
+    myTicketCreatedAtMs: realServerT0,
+    myTicketUpdatedAtMs: realServerT0 + 20_000,
+    localSinceEnteredMs: 19_000,
+  });
+  assert.equal(clamped, realServerT0 + 20_000);
+
+  // When own ticket is missing, falls back to estimatedServerNowMs
+  const fallback = resolveMatchmakingServerNowMs({
+    estimatedServerNowMs: 9_123_456,
+  });
+  assert.equal(fallback, 9_123_456);
 });

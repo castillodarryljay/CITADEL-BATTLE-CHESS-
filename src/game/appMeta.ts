@@ -1,6 +1,6 @@
 export const APP_NAME = 'Citadel Battle Chess';
-export const APP_VERSION = '2.4.0';
-export const APP_RELEASE_DATE = 'December 2026';
+export const APP_VERSION = '2.4.1';
+export const APP_RELEASE_DATE = 'January 2027';
 export const APP_CREATOR = 'SHIRO';
 export const TERMS_EFFECTIVE_DATE = 'December 2026';
 
@@ -14,9 +14,21 @@ export interface ChangelogEntry {
 
 export const CHANGELOG_ENTRIES: ChangelogEntry[] = [
   {
+    version: '2.4.1',
+    date: 'January 2027',
+    tag: 'LATEST',
+    title: 'Online PvP Sync & Matchmaking Reliability',
+    highlights: [
+      'Deployed updated Firestore security rules fixing PvP move submissions and cross-player matchmaking claims.',
+      'Anchored matchmaking and room timers to Firestore server timestamps to eliminate cross-device clock skew.',
+      'Fixed false opponent offline notices caused by first-sync presence timestamp comparison.',
+      'Added automatic match fallback detection if a matchmaking push notification is dropped on mobile data.',
+    ],
+  },
+  {
     version: '2.4.0',
     date: 'December 2026',
-    tag: 'LATEST',
+    tag: 'UPDATE',
     title: 'Confirmation Dialogs, Terms & Creator Info',
     highlights: [
       'Added in-game confirmation popups for Exit/Leave Match, Restart, Resign, Sign Out, Reset Settings, and Reset Customization.',
