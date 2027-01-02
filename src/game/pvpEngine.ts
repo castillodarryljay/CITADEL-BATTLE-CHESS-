@@ -275,6 +275,41 @@ export function computeLiveDisplayClocks(params: {
   };
 }
 
+export function computeSafeTurnElapsedMs(params: {
+  hasClockCalibration: boolean;
+  serverNowMs: number;
+  lastTurnAtMs: number;
+  localNowMs: number;
+  roomActiveLocalAtMs: number;
+}): number {
+  if (params.hasClockCalibration) {
+    return Math.max(0, params.serverNowMs - params.lastTurnAtMs);
+  }
+  if (params.roomActiveLocalAtMs > 0) {
+    return Math.max(0, params.localNowMs - params.roomActiveLocalAtMs);
+  }
+  return 0;
+}
+
+export function shouldClaimPvpTimeout(params: {
+  timeControlSeconds: TimeControlSeconds;
+  status: PvpRoomDoc['status'];
+  turn: PieceColor;
+  whiteClockMs: number;
+  blackClockMs: number;
+  lastTurnAtMs: number;
+  serverNowMs: number;
+  hasClockCalibration: boolean;
+  safetyBufferMs?: number;
+}): boolean {
+  if (params.status !== 'active' || params.timeControlSeconds <= 0) return false;
+  if (!params.hasClockCalibration) return false;
+  const bufferMs = params.safetyBufferMs ?? 1500;
+  const elapsedMs = Math.max(0, params.serverNowMs - params.lastTurnAtMs);
+  const activeClockMs = params.turn === 'w' ? params.whiteClockMs : params.blackClockMs;
+  return activeClockMs - elapsedMs <= -bufferMs;
+}
+
 export function reconstructMovesFromLogs(
   moveDocs: PvpMoveDoc[],
   matchSeq: number,

@@ -7,12 +7,14 @@ import {
   buildPvpMatchKey,
   computeLiveDisplayClocks,
   computeOpponentOfflineSeconds,
+  computeSafeTurnElapsedMs,
   computeUpdatedPvpClocks,
   generatePvpRoomCode,
   getInitialStateStrForVariant,
   reconstructMovesFromLogs,
   resolvePvpRole,
   ROOM_CODE_REGEX,
+  shouldClaimPvpTimeout,
 } from './pvpEngine';
 import type { PvpMoveDoc, PvpRoomDoc } from './types';
 
@@ -360,5 +362,62 @@ test('computeOpponentOfflineSeconds avoids false disconnects during thinking, cl
       hasClockCalibration: true,
     }),
     48,
+  );
+});
+
+test('computeSafeTurnElapsedMs and shouldClaimPvpTimeout guard against uncalibrated phone clocks and premature claims', () => {
+  // Phone clock is 10 minutes ahead of server lastTurnAtMs, and clock is NOT yet calibrated
+  const elapsedUncalibrated = computeSafeTurnElapsedMs({
+    hasClockCalibration: false,
+    serverNowMs: 1_600_000,
+    lastTurnAtMs: 1_000_000,
+    localNowMs: 1_605_000,
+    roomActiveLocalAtMs: 1_600_000,
+  });
+  assert.equal(elapsedUncalibrated, 5_000);
+
+  // Never claims timeout before server clock calibration finishes
+  assert.equal(
+    shouldClaimPvpTimeout({
+      timeControlSeconds: 300,
+      status: 'active',
+      turn: 'w',
+      whiteClockMs: 300_000,
+      blackClockMs: 300_000,
+      lastTurnAtMs: 1_000_000,
+      serverNowMs: 1_600_000,
+      hasClockCalibration: false,
+    }),
+    false,
+  );
+
+  // Calibrated clock with only 500ms past 0 does not fire yet (waits for 1500ms safety buffer)
+  assert.equal(
+    shouldClaimPvpTimeout({
+      timeControlSeconds: 300,
+      status: 'active',
+      turn: 'w',
+      whiteClockMs: 10_000,
+      blackClockMs: 300_000,
+      lastTurnAtMs: 1_000_000,
+      serverNowMs: 1_010_500,
+      hasClockCalibration: true,
+    }),
+    false,
+  );
+
+  // Calibrated clock past safety buffer triggers cleanly
+  assert.equal(
+    shouldClaimPvpTimeout({
+      timeControlSeconds: 300,
+      status: 'active',
+      turn: 'w',
+      whiteClockMs: 10_000,
+      blackClockMs: 300_000,
+      lastTurnAtMs: 1_000_000,
+      serverNowMs: 1_011_600,
+      hasClockCalibration: true,
+    }),
+    true,
   );
 });

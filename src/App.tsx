@@ -70,10 +70,12 @@ import {
 } from './game/firebaseRoomService';
 import {
   computeOpponentOfflineSeconds,
+  computeSafeTurnElapsedMs,
   getInitialStateStrForVariant,
   parsePvpRoomOutcome,
   reconstructMovesFromLogs,
   resolvePvpRole,
+  shouldClaimPvpTimeout,
 } from './game/pvpEngine';
 import {
   claimPvpDisconnect,
@@ -607,7 +609,15 @@ export default function App() {
         return;
       }
 
-      const elapsedMs = Math.max(0, serverNowMs - timestampToMs(onlineRoom.lastTurnAt));
+      const calibrated = hasServerClockCalibration();
+      const lastTurnAtMs = timestampToMs(onlineRoom.lastTurnAt);
+      const elapsedMs = computeSafeTurnElapsedMs({
+        hasClockCalibration: calibrated,
+        serverNowMs,
+        lastTurnAtMs,
+        localNowMs,
+        roomActiveLocalAtMs: roomActiveLocalAtRef.current,
+      });
       const wMs = onlineRoom.turn === 'w' ? Math.max(0, onlineRoom.whiteClockMs - elapsedMs) : onlineRoom.whiteClockMs;
       const bMs = onlineRoom.turn === 'b' ? Math.max(0, onlineRoom.blackClockMs - elapsedMs) : onlineRoom.blackClockMs;
       setLiveClocks({ w: wMs / 1000, b: bMs / 1000 });
@@ -618,7 +628,20 @@ export default function App() {
         soundEngine.playClockTick();
       }
 
-      if ((wMs <= 0 || bMs <= 0) && !timeoutClaimedRef.current) {
+      if (
+        !timeoutClaimedRef.current &&
+        shouldClaimPvpTimeout({
+          timeControlSeconds: onlineRoom.timeControlSeconds,
+          status: onlineRoom.status,
+          turn: onlineRoom.turn,
+          whiteClockMs: onlineRoom.whiteClockMs,
+          blackClockMs: onlineRoom.blackClockMs,
+          lastTurnAtMs,
+          serverNowMs,
+          hasClockCalibration: calibrated,
+          safetyBufferMs: 1500,
+        })
+      ) {
         timeoutClaimedRef.current = true;
         void claimPvpTimeout(onlineRoom.roomCode).catch(() => {
           timeoutClaimedRef.current = false;
@@ -2657,11 +2680,11 @@ export default function App() {
                 {mode === 'online' && onlineRoom?.status === 'active' && oppOfflineSeconds >= 30 && (
                   <div className="pointer-events-auto flex items-center gap-2 px-3 py-1 rounded-md bg-red-950/92 border border-red-400/60 text-[11px] text-red-100 font-semibold">
                     <span>
-                      {oppOfflineSeconds >= 45
-                        ? 'Opponent disconnected (45s elapsed)'
-                        : `Opponent offline · Forfeit in ${Math.max(0, 45 - oppOfflineSeconds)}s`}
+                      {oppOfflineSeconds >= 47
+                        ? 'Opponent disconnected (45s+ elapsed)'
+                        : `Opponent offline · Forfeit in ${Math.max(1, 47 - oppOfflineSeconds)}s`}
                     </span>
-                    {oppOfflineSeconds >= 45 && (
+                    {oppOfflineSeconds >= 47 && (
                       <button
                         type="button"
                         onClick={() =>

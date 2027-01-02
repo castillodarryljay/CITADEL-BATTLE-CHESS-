@@ -188,15 +188,13 @@ export async function createPrivatePvpRoom(
               status: 'waiting',
             }),
           );
-          if (!hasServerClockCalibration()) {
-            try {
-              const snap = await getDocFromServer(ref);
-              const tEnd = Date.now();
-              const ts = snap.data()?.createdAt;
-              if (ts) recordServerClockSample(timestampToMs(ts), tStart, tEnd);
-            } catch {
-              // Non-fatal clock calibration skip
-            }
+          try {
+            const snap = await getDocFromServer(ref);
+            const tEnd = Date.now();
+            const ts = snap.data()?.createdAt;
+            if (ts) recordServerClockSample(timestampToMs(ts), tStart, tEnd);
+          } catch {
+            // Non-fatal clock calibration skip
           }
           return true;
         },
@@ -280,15 +278,13 @@ export async function joinPrivatePvpRoom(
         onRetry: async (_n, _m, kind) => reconnectFirestoreNetwork(kind === 'auth', true),
       },
     );
-    if (!hasServerClockCalibration()) {
-      try {
-        const freshSnap = await getDocFromServer(ref);
-        const tEnd = Date.now();
-        const ts = freshSnap.data()?.updatedAt;
-        if (ts) recordServerClockSample(timestampToMs(ts), tStart, tEnd);
-      } catch {
-        // Non-fatal clock sample miss
-      }
+    try {
+      const freshSnap = await getDocFromServer(ref);
+      const tEnd = Date.now();
+      const ts = freshSnap.data()?.updatedAt;
+      if (ts) recordServerClockSample(timestampToMs(ts), tStart, tEnd);
+    } catch {
+      // Non-fatal clock sample miss
     }
     return room;
   } catch (error) {
@@ -1012,7 +1008,26 @@ export async function resignPvpMatch(roomCode: string, myColor: PieceColor): Pro
 }
 
 export async function claimPvpTimeout(roomCode: string): Promise<void> {
-  requireVerifiedUser();
+  const user = requireVerifiedUser();
+  if (!hasServerClockCalibration()) {
+    // Calibrate server time on the player's own presence doc before evaluating timeout
+    try {
+      const pRef = doc(db, 'pvpRooms', roomCode, 'presence', user.uid);
+      const tStart = Date.now();
+      const pSnap = await getDocFromServer(pRef);
+      const tEnd = Date.now();
+      const seenAt = pSnap.data()?.seenAt;
+      if (seenAt) {
+        recordServerClockSample(timestampToMs(seenAt), tStart, tEnd);
+      }
+    } catch {
+      // Non-fatal calibration skip
+    }
+  }
+  if (!hasServerClockCalibration()) {
+    return;
+  }
+
   const ref = doc(db, 'pvpRooms', roomCode);
   try {
     await runWithRetry(
@@ -1025,7 +1040,8 @@ export async function claimPvpTimeout(roomCode: string): Promise<void> {
 
           const elapsedMs = Math.max(0, getEstimatedServerNowMs() - timestampToMs(fresh.lastTurnAt));
           const activeClock = fresh.turn === 'w' ? fresh.whiteClockMs : fresh.blackClockMs;
-          if (activeClock - elapsedMs > 500) return;
+          // Require full clock expiry (+500ms buffer) so server rule (activeClock - 3000) never rejects due to RTT jitter
+          if (activeClock - elapsedMs > -500) return;
 
           const winner: PieceColor = fresh.turn === 'w' ? 'b' : 'w';
           tx.update(ref, {
